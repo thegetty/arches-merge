@@ -1815,6 +1815,7 @@ class Resourcesmerge(BaseBulkEditor):
                 "data": node_group_details,
                 "dict_counts": dict_counts,
                 "user_name": user_name,
+                "kept_base_values": list(getattr(self, "_kept_base_values", [])),
             },
         }
 
@@ -2773,7 +2774,7 @@ class Resourcesmerge(BaseBulkEditor):
         return self.datatype_factory.get_instance(node.datatype).collects_multiple_values()
 
     @staticmethod
-    def _single_card_value(base, source):
+    def _single_card_value(base, source, keep_base=False):
         if base == source or source in (None, "", [], {}):
             return base
         if base in (None, "", [], {}):
@@ -2785,7 +2786,7 @@ class Resourcesmerge(BaseBulkEditor):
                     and isinstance(item, dict) and old.get("resourceId")
                     and old.get("resourceId") == item.get("resourceId")), None)
                 if duplicate is not None:
-                    merged[merged.index(duplicate)] = Resourcesmerge._single_card_value(duplicate, item)
+                    merged[merged.index(duplicate)] = Resourcesmerge._single_card_value(duplicate, item, keep_base)
                 elif item not in merged:
                     merged.append(item)
             return merged
@@ -2794,8 +2795,10 @@ class Resourcesmerge(BaseBulkEditor):
             for key, value in source.items():
                 if key == "resourceXresourceId" and base.get("resourceId") == source.get("resourceId"):
                     continue
-                merged[key] = Resourcesmerge._single_card_value(base.get(key), value)
+                merged[key] = Resourcesmerge._single_card_value(base.get(key), value, keep_base)
             return merged
+        if keep_base:
+            return base
         raise ValueError("Conflicting nonblank values in a single-occurrence card")
 
     def _single_card_data(self, retained, source):
@@ -2814,12 +2817,37 @@ class Resourcesmerge(BaseBulkEditor):
             try:
                 merged[key] = self._single_card_value(base_value, value)
             except ValueError as exc:
-                raise ValueError(f"{exc}: node {key}; base tile {retained.tileid}; source tile {source.tileid}") from exc
+                # Keep the base value only where the base originally had one; references,
+                # multi-value nodes and conflicts between sources over a blank base still refuse.
+                original = getattr(self, "_original_base_data", {}).get(str(retained.tileid), {}).get(key)
+                if (original in (None, "", [], {}) or node.datatype == "resource-instance"
+                        or self._collects_multiple_values(node)):
+                    raise ValueError(
+                        f"{exc}: node {key}; base tile {retained.tileid}; source tile {source.tileid}"
+                    ) from exc
+                merged[key] = self._single_card_value(base_value, value, keep_base=True)
+                self._kept_base_values.append({
+                    "nodeId": key,
+                    "node": getattr(node, "name", key),
+                    "baseTile": str(retained.tileid),
+                    "sourceTile": str(source.tileid),
+                    "sourceResource": str(getattr(source, "resourceinstance_id", None)
+                                          or getattr(source, "resourceinstance", "")),
+                    "keptValue": base_value,
+                    "droppedValue": value,
+                })
         return merged
 
     def _validate_single_cards(self, base_tiles, sources, excluded=()):
         from copy import copy
 
+        from copy import deepcopy
+
+        # Original base values decide where single-value conflicts may keep the base.
+        self._original_base_data = {
+            str(tile.tileid): deepcopy(self._get_tile_data(tile)) for tile in base_tiles
+        }
+        self._kept_base_values = []
         # Simulate parent mappings and combined data before any source is written.
         contexts = {}
         parents = {}
@@ -2929,6 +2957,8 @@ class Resourcesmerge(BaseBulkEditor):
                         retained.parenttile = parent
                         candidates.append(retained)
                 parents[str(tile.tileid)] = retained
+        # The simulation's records are discarded; preview and write record their own.
+        self._kept_base_values = []
 
     def _single_card_parent(self, tile, base_tiles, base_resource):
         if not tile.parenttile:
@@ -4008,6 +4038,8 @@ class Resourcesmerge(BaseBulkEditor):
                     {"resource": r, "sourceReferenceCount": c}
                     for r, c in total_source_reference_counts
                 ]
+                # Source values dropped because a single-value card kept its base value.
+                change_summary["keptBaseValues"] = list(getattr(self, "_kept_base_values", []))
                 if any(change_summary.values()):
                     load_details = event.load_details or {}
                     load_details["changeSummary"] = change_summary
