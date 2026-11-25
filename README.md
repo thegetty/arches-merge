@@ -172,6 +172,15 @@ timespan:
   nodes, conflicts between merge resources when the base value is blank, pending
   provisional edits, and ambiguous parent context.
 
+## Links Between Merged Resources
+
+A relationship between two resources of the same merge (for example a duplicate
+place recorded as "part of" its base) would point the base at itself after the
+merge. Such links are found before any change and removed after the merge, from
+both the tile value and the relationship row. They are listed in preview
+(`internal_links_dropped`) and in the load's change summary (`droppedInternalLinks`).
+Native undo restores them exactly.
+
 ## URI Merging
 
 Equivalent URI tiles collapse into one entry when they use the same URL node,

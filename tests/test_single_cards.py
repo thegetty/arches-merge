@@ -1,4 +1,5 @@
 """Single-occurrence cards must not discard nonblank source values."""
+import copy
 from types import SimpleNamespace
 import unittest
 from tests import test_resources_merge as fixtures
@@ -109,6 +110,32 @@ class SingleCardTests(unittest.TestCase):
         self.assertEqual(self.tiles['base-tile'].data['ref'][0]['resourceId'],'peer')
         self.assertEqual(self.relations['rx'].resourceinstanceidfrom,'base')
         self.assertEqual(self.relations['rx'].tileid.tileid,'base-tile')
+        self.merge.reverse_edit_log_entries('test-load')
+        self.assertEqual(self.snapshot(),before)
+
+    def test_link_between_cluster_members_is_dropped_not_turned_into_self_link(self):
+        # place-2477: the merge resource linked to the base ("part of").
+        self.add_tile('base-tile','base',group='single',data={'ref':None})
+        self.add_tile('source-tile','source',group='single',
+                      data={'ref':[{'resourceId':'base','resourceXresourceId':'rx'},
+                                   {'resourceId':'peer','resourceXresourceId':'rp'}]})
+        for rid, target in (('rx','base'),('rp','peer')):
+            self.relations[rid]=SimpleNamespace(resourcexid=rid,resourceinstanceidfrom='source',
+                                                resourceinstanceidto=target,tileid='source-tile')
+        def delete_relation(rel):
+            self.logs.append(SimpleNamespace(edittype='resourcexresource delete',
+                                             oldvalue=('relation',rel.resourcexid,copy.deepcopy(self.relations[rel.resourcexid]))))
+            del self.relations[rel.resourcexid]
+        self.merge._resource_x_resource_delete=delete_relation
+        before=self.snapshot()
+        links=self.merge._internal_links(['base','source'])
+        self.assertEqual(list(links),['rx'])
+        self.execute('source')
+        self.merge._drop_internal_links('base',links)
+        self.assertEqual(self.tiles['base-tile'].data['ref'],[{'resourceId':'peer','resourceXresourceId':'rp'}])
+        self.assertNotIn('rx',self.relations)
+        self.assertEqual(self.relations['rp'].resourceinstanceidfrom,'base')
+        self.assertEqual([d['relationship'] for d in self.merge._dropped_internal_links],['rx'])
         self.merge.reverse_edit_log_entries('test-load')
         self.assertEqual(self.snapshot(),before)
 
