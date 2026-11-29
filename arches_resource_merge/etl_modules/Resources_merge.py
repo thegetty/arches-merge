@@ -771,18 +771,26 @@ class Resourcesmerge(BaseBulkEditor):
             relid = str(rxr.resourcexid)
             if relid not in links:
                 continue
-            tile = Tile.objects.get(tileid=self._rxr_value(rxr, RXR_TILE_FIELD))
-            data = dict(self._get_tile_data(tile))
+            # Links made in the Related Resources manager have no tile: only the row is removed.
+            has_tile = (getattr(rxr, f"{RXR_TILE_FIELD}_id", None) or getattr(rxr, RXR_TILE_FIELD, None)) is not None
+            tile = next(iter(Tile.objects.filter(tileid=self._rxr_value(rxr, RXR_TILE_FIELD))), None) if has_tile else None
+            data = dict(self._get_tile_data(tile)) if tile else {}
+            dropped = False
             for key, value in data.items():
-                if isinstance(value, list) and any(
-                    isinstance(v, dict) and str(v.get("resourceXresourceId")) == relid for v in value
-                ):
-                    # shortcut: an emptied tile is kept with a null value; delete it if editors prefer.
-                    data[key] = [v for v in value if not (
-                        isinstance(v, dict) and str(v.get("resourceXresourceId")) == relid)] or None
-                    tile.data = data
-                    self._tile_save(tile)
-                    self._dropped_internal_links.append({**links[relid], "nodeId": key, "baseTile": str(tile.tileid)})
+                # A resource-instance value may be a list of references or a single reference.
+                refs = value if isinstance(value, list) else [value]
+                kept = [v for v in refs if not (isinstance(v, dict) and str(v.get("resourceXresourceId")) == relid)]
+                if len(kept) == len(refs):
+                    continue
+                # shortcut: an emptied tile is kept with a null value; delete it if editors prefer.
+                data[key] = (kept or None) if isinstance(value, list) else None
+                tile.data = data
+                self._tile_save(tile)
+                self._dropped_internal_links.append({**links[relid], "nodeId": key, "baseTile": str(tile.tileid)})
+                dropped = True
+            if not dropped:
+                self._dropped_internal_links.append(
+                    {**links[relid], "nodeId": None, "baseTile": str(tile.tileid) if tile else None})
             self._resource_x_resource_delete(rxr)
 
     def _validate_incoming_references(self, base_resource: str, merge_resources: list[str]):

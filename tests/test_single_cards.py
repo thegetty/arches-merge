@@ -139,6 +139,20 @@ class SingleCardTests(unittest.TestCase):
         self.merge.reverse_edit_log_entries('test-load')
         self.assertEqual(self.snapshot(),before)
 
+    def test_internal_link_without_tile_or_with_single_reference_is_dropped(self):
+        # Post-merge state: the link already points base -> base.
+        for tileid, data in ((None, None), ('base-tile', {'resourceId':'base','resourceXresourceId':'rx'})):
+            with self.subTest(tileid=tileid):
+                self.setUp()
+                self.add_tile('base-tile','base',group='single',data={'ref':data})
+                self.relations['rx']=SimpleNamespace(resourcexid='rx',resourceinstanceidfrom='base',
+                                                     resourceinstanceidto='base',tileid=tileid)
+                self.merge._resource_x_resource_delete=lambda rel: self.relations.pop(rel.resourcexid)
+                self.merge._drop_internal_links('base',{'rx':{'relationship':'rx'}})
+                self.assertNotIn('rx',self.relations)
+                self.assertIsNone(self.tiles['base-tile'].data['ref'])
+                self.assertEqual(self.merge._dropped_internal_links[0]['baseTile'],tileid)
+
     def test_conflicting_scalar_keeps_base_and_records_dropped_value(self):
         base=self.add_tile('base-tile','base',group='single',
                            data={'text':{'en':{'value':'Base','direction':'ltr'}}})
