@@ -1,4 +1,5 @@
 """Single-occurrence cards must not discard nonblank source values."""
+import copy
 from types import SimpleNamespace
 import unittest
 from tests import test_resources_merge as fixtures
@@ -34,10 +35,10 @@ class SingleCardTests(unittest.TestCase):
                     self.merge.reverse_edit_log_entries('test-load')
                     self.assertEqual(self.snapshot(), before)
                     if base_data.get(field):
+                        # Nested labels are ordinary single-value nodes: the base value is kept.
                         base.parenttile = SimpleNamespace(tileid='parent')
                         source.parenttile = SimpleNamespace(tileid='other-parent')
-                        with self.assertRaisesRegex(ValueError, 'Conflicting nonblank'):
-                            self.merge._single_card_data(base, source)
+                        self.assertEqual(self.merge._single_card_data(base, source), base_data)
 
     def test_source_label_transfers_when_base_has_no_label_card(self):
         for owners in [('source',),('source','other')]:
@@ -57,7 +58,8 @@ class SingleCardTests(unittest.TestCase):
                 self.merge.reverse_edit_log_entries('test-load')
                 self.assertEqual(self.snapshot(),before)
 
-    def test_nested_label_and_birth_date_conflicts_are_not_exempt(self):
+    def test_nested_single_value_conflicts_keep_base_and_replay_exactly(self):
+        # Child single-value cards (e.g. a timespan under Group Formation) keep the base value.
         for key in ['label-node','birth-date']:
             with self.subTest(key=key):
                 self.setUp()
@@ -68,9 +70,27 @@ class SingleCardTests(unittest.TestCase):
                     child.nodegroup.cardinality='1'
                     self.tiles[child.tileid].nodegroup.cardinality='1'
                 before=self.snapshot()
-                with self.assertRaisesRegex(ValueError,'Conflicting nonblank'):
-                    self.merge._validate_single_cards(self.filter_tiles(resourceinstance='base'),['source'])
+                base_tiles=self.filter_tiles(resourceinstance='base')
+                self.merge._validate_single_cards(base_tiles,['source'])
+                self.assertEqual(self.merge._kept_base_values,[])
+                self.preview('source')
                 self.assertEqual(self.snapshot(),before)
+                self.assertEqual([v['droppedValue'] for v in self.merge._kept_base_values],['1901-01-01'])
+                self.merge._validate_single_cards(base_tiles,['source'])
+                self.execute('source')
+                self.assertEqual(self.tiles['base-child'].data[key],'1900-01-01')
+                self.assertNotIn('source-child',self.tiles)
+                self.assertEqual(self.merge._kept_base_values[0]['keptValue'],'1900-01-01')
+                self.merge.reverse_edit_log_entries('test-load')
+                self.assertEqual(self.snapshot(),before)
+
+    def test_keep_base_does_not_cover_references_or_multi_value_nodes(self):
+        base=self.add_tile('base-tile','base',group='single',
+                           data={'ref':[{'resourceId':'peer','resourceXresourceId':'rx1','ontologyProperty':'a'}]})
+        self.add_tile('source-tile','source',group='single',
+                      data={'ref':[{'resourceId':'peer','resourceXresourceId':'rx2','ontologyProperty':'b'}]})
+        with self.assertRaisesRegex(ValueError,'Conflicting nonblank'):
+            self.merge._validate_single_cards([base],['source'])
 
     def test_blank_base_fills_from_source_and_replays_exactly(self):
         self.add_tile('base-tile','base',group='single',data={'text':None})
@@ -93,16 +113,68 @@ class SingleCardTests(unittest.TestCase):
         self.merge.reverse_edit_log_entries('test-load')
         self.assertEqual(self.snapshot(),before)
 
-    def test_conflicting_scalar_stops_before_any_write(self):
+    def test_link_between_cluster_members_is_dropped_not_turned_into_self_link(self):
+        # place-2477: the merge resource linked to the base ("part of").
+        self.add_tile('base-tile','base',group='single',data={'ref':None})
+        self.add_tile('source-tile','source',group='single',
+                      data={'ref':[{'resourceId':'base','resourceXresourceId':'rx'},
+                                   {'resourceId':'peer','resourceXresourceId':'rp'}]})
+        for rid, target in (('rx','base'),('rp','peer')):
+            self.relations[rid]=SimpleNamespace(resourcexid=rid,resourceinstanceidfrom='source',
+                                                resourceinstanceidto=target,tileid='source-tile')
+        def delete_relation(rel):
+            self.logs.append(SimpleNamespace(edittype='resourcexresource delete',
+                                             oldvalue=('relation',rel.resourcexid,copy.deepcopy(self.relations[rel.resourcexid]))))
+            del self.relations[rel.resourcexid]
+        self.merge._resource_x_resource_delete=delete_relation
+        before=self.snapshot()
+        links=self.merge._internal_links(['base','source'])
+        self.assertEqual(list(links),['rx'])
+        self.execute('source')
+        self.merge._drop_internal_links('base',links)
+        self.assertEqual(self.tiles['base-tile'].data['ref'],[{'resourceId':'peer','resourceXresourceId':'rp'}])
+        self.assertNotIn('rx',self.relations)
+        self.assertEqual(self.relations['rp'].resourceinstanceidfrom,'base')
+        self.assertEqual([d['relationship'] for d in self.merge._dropped_internal_links],['rx'])
+        self.merge.reverse_edit_log_entries('test-load')
+        self.assertEqual(self.snapshot(),before)
+
+    def test_internal_link_without_tile_or_with_single_reference_is_dropped(self):
+        # Post-merge state: the link already points base -> base.
+        for tileid, data in ((None, None), ('base-tile', {'resourceId':'base','resourceXresourceId':'rx'})):
+            with self.subTest(tileid=tileid):
+                self.setUp()
+                self.add_tile('base-tile','base',group='single',data={'ref':data})
+                self.relations['rx']=SimpleNamespace(resourcexid='rx',resourceinstanceidfrom='base',
+                                                     resourceinstanceidto='base',tileid=tileid)
+                self.merge._resource_x_resource_delete=lambda rel: self.relations.pop(rel.resourcexid)
+                self.merge._drop_internal_links('base',{'rx':{'relationship':'rx'}})
+                self.assertNotIn('rx',self.relations)
+                self.assertIsNone(self.tiles['base-tile'].data['ref'])
+                self.assertEqual(self.merge._dropped_internal_links[0]['baseTile'],tileid)
+
+    def test_conflicting_scalar_keeps_base_and_records_dropped_value(self):
+        base=self.add_tile('base-tile','base',group='single',
+                           data={'text':{'en':{'value':'Base','direction':'ltr'}}})
+        self.add_tile('source-tile','source',group='single',
+                      data={'text':{'en':{'value':'Source','direction':'ltr'},
+                                    'fr':{'value':'Source FR','direction':'ltr'}}})
+        before=self.snapshot()
+        self.merge._validate_single_cards([base], ['source'])
+        self.assertEqual(self.snapshot(),before)
+        self.execute('source')
+        # The conflicting leaf keeps the base; a language the base lacks is still filled.
+        self.assertEqual(self.tiles['base-tile'].data['text']['en']['value'],'Base')
+        self.assertEqual(self.tiles['base-tile'].data['text']['fr']['value'],'Source FR')
+        self.assertEqual(self.merge._kept_base_values[0]['sourceTile'],'source-tile')
+        self.merge.reverse_edit_log_entries('test-load')
+        self.assertEqual(self.snapshot(),before)
+        # Without validated base originals the strict refusal still applies.
+        self.setUp()
         base=self.add_tile('base-tile','base',group='single',data={'text':'Base'})
         source=self.add_tile('source-tile','source',group='single',data={'text':'Source'})
-        before=self.snapshot()
-        with self.assertRaisesRegex(ValueError, 'Conflicting nonblank'):
-            self.merge._validate_single_cards([base], ['source'])
-        self.assertEqual(self.snapshot(),before)
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError,'Conflicting nonblank'):
             self.merge._process_merge_tile('source',source,'base',[base])
-        self.assertEqual(self.snapshot(),before)
 
     def test_multi_value_datatype_unions_instead_of_conflicting(self):
         # domain-value-list is detected through collects_multiple_values().

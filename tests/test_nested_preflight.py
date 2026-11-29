@@ -15,14 +15,13 @@ class NestedPreflightTests(unittest.TestCase):
             self.h.tiles[id].nodegroup.cardinality = '1'
         return tile
 
-    def test_conflicting_nested_singleton_under_matching_empty_roots_is_rejected(self):
+    def test_conflicting_nested_singleton_under_matching_empty_roots_keeps_base(self):
         base = self.add('base-root', 'base', 'root', {}, single=True)
         source = self.add('source-root', 'source', 'root', {}, single=True)
         self.add('base-child', 'base', 'child', {'text': 'Base'}, base, True)
         self.add('source-child', 'source', 'child', {'text': 'Source'}, source, True)
         before = self.h.snapshot()
-        with self.assertRaisesRegex(ValueError, 'Conflicting nonblank'):
-            self.h.merge._validate_single_cards(self.h.filter_tiles(resourceinstance='base'), ['source'])
+        self.h.merge._validate_single_cards(self.h.filter_tiles(resourceinstance='base'), ['source'])
         self.assertEqual(self.h.snapshot(), before)
 
     def test_cross_source_nested_singleton_conflict_is_rejected(self):
@@ -43,11 +42,8 @@ class NestedPreflightTests(unittest.TestCase):
                     self.add(owner+'-child', owner, 'child', {'text': owner}, root, True)
                 before = self.h.snapshot()
                 base_tiles = self.h.filter_tiles(resourceinstance='base')
-                if shared_parent:
-                    with self.assertRaises(ValueError):
-                        self.h.merge._validate_single_cards(base_tiles, ['source'])
-                else:
-                    self.h.merge._validate_single_cards(base_tiles, ['source'])
+                # A matched parent puts both children in one single-value context: the base is kept.
+                self.h.merge._validate_single_cards(base_tiles, ['source'])
                 self.assertEqual(self.h.snapshot(), before)
 
     def test_nested_blank_fill_is_simulated_without_mutating_tiles(self):

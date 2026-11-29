@@ -747,6 +747,52 @@ class Resourcesmerge(BaseBulkEditor):
     def _get_tile_data(self, tile: Tile) -> dict[str, Any]:
         return tile.data or {}
 
+    @staticmethod
+    def _rxr_value(rxr, field: str) -> str:
+        value = getattr(rxr, f"{field}_id", None) or getattr(rxr, field)
+        return str(getattr(value, "pk", getattr(value, "tileid", value)))
+
+    def _internal_links(self, members: list[str]) -> dict[str, dict]:
+        """Relationship rows between two resources of the merge cluster, found before any change."""
+        members = set(map(str, members))
+        links = {}
+        for member in members:
+            for rxr in ResourceXResource.objects.filter(**{RXR_FROM_FIELD: member}):
+                target = self._rxr_value(rxr, RXR_TO_FIELD)
+                if target in members:
+                    links[str(rxr.resourcexid)] = {"relationship": str(rxr.resourcexid), "from": member,
+                                                   "to": target, "tile": self._rxr_value(rxr, RXR_TILE_FIELD)}
+        return links
+
+    def _drop_internal_links(self, base_resource: str, links: dict[str, dict]):
+        """After the merge every internal link points base -> base; remove it (logged, so undo restores it)."""
+        self._dropped_internal_links = []
+        for rxr in ResourceXResource.objects.filter(**{RXR_FROM_FIELD: base_resource}):
+            relid = str(rxr.resourcexid)
+            if relid not in links:
+                continue
+            # Links made in the Related Resources manager have no tile: only the row is removed.
+            has_tile = (getattr(rxr, f"{RXR_TILE_FIELD}_id", None) or getattr(rxr, RXR_TILE_FIELD, None)) is not None
+            tile = next(iter(Tile.objects.filter(tileid=self._rxr_value(rxr, RXR_TILE_FIELD))), None) if has_tile else None
+            data = dict(self._get_tile_data(tile)) if tile else {}
+            dropped = False
+            for key, value in data.items():
+                # A resource-instance value may be a list of references or a single reference.
+                refs = value if isinstance(value, list) else [value]
+                kept = [v for v in refs if not (isinstance(v, dict) and str(v.get("resourceXresourceId")) == relid)]
+                if len(kept) == len(refs):
+                    continue
+                # shortcut: an emptied tile is kept with a null value; delete it if editors prefer.
+                data[key] = (kept or None) if isinstance(value, list) else None
+                tile.data = data
+                self._tile_save(tile)
+                self._dropped_internal_links.append({**links[relid], "nodeId": key, "baseTile": str(tile.tileid)})
+                dropped = True
+            if not dropped:
+                self._dropped_internal_links.append(
+                    {**links[relid], "nodeId": None, "baseTile": str(tile.tileid) if tile else None})
+            self._resource_x_resource_delete(rxr)
+
     def _validate_incoming_references(self, base_resource: str, merge_resources: list[str]):
         sources = set(map(str, merge_resources))
         if not sources:
@@ -1705,6 +1751,7 @@ class Resourcesmerge(BaseBulkEditor):
             self._validate_incoming_references(base_resource, merge_resources)
         except ValueError as exc:
             return {"success": True, "data": {"info": "No", "info_message": str(exc)}}
+        internal_links = self._internal_links([base_resource, *merge_resources])
         (
             _,
             _,
@@ -1815,6 +1862,8 @@ class Resourcesmerge(BaseBulkEditor):
                 "data": node_group_details,
                 "dict_counts": dict_counts,
                 "user_name": user_name,
+                "kept_base_values": list(getattr(self, "_kept_base_values", [])),
+                "internal_links_dropped": list(internal_links.values()),
             },
         }
 
@@ -2773,7 +2822,7 @@ class Resourcesmerge(BaseBulkEditor):
         return self.datatype_factory.get_instance(node.datatype).collects_multiple_values()
 
     @staticmethod
-    def _single_card_value(base, source):
+    def _single_card_value(base, source, keep_base=False):
         if base == source or source in (None, "", [], {}):
             return base
         if base in (None, "", [], {}):
@@ -2785,7 +2834,7 @@ class Resourcesmerge(BaseBulkEditor):
                     and isinstance(item, dict) and old.get("resourceId")
                     and old.get("resourceId") == item.get("resourceId")), None)
                 if duplicate is not None:
-                    merged[merged.index(duplicate)] = Resourcesmerge._single_card_value(duplicate, item)
+                    merged[merged.index(duplicate)] = Resourcesmerge._single_card_value(duplicate, item, keep_base)
                 elif item not in merged:
                     merged.append(item)
             return merged
@@ -2794,8 +2843,10 @@ class Resourcesmerge(BaseBulkEditor):
             for key, value in source.items():
                 if key == "resourceXresourceId" and base.get("resourceId") == source.get("resourceId"):
                     continue
-                merged[key] = Resourcesmerge._single_card_value(base.get(key), value)
+                merged[key] = Resourcesmerge._single_card_value(base.get(key), value, keep_base)
             return merged
+        if keep_base:
+            return base
         raise ValueError("Conflicting nonblank values in a single-occurrence card")
 
     def _single_card_data(self, retained, source):
@@ -2814,12 +2865,37 @@ class Resourcesmerge(BaseBulkEditor):
             try:
                 merged[key] = self._single_card_value(base_value, value)
             except ValueError as exc:
-                raise ValueError(f"{exc}: node {key}; base tile {retained.tileid}; source tile {source.tileid}") from exc
+                # Keep the base value only where the base originally had one; references,
+                # multi-value nodes and conflicts between sources over a blank base still refuse.
+                original = getattr(self, "_original_base_data", {}).get(str(retained.tileid), {}).get(key)
+                if (original in (None, "", [], {}) or node.datatype == "resource-instance"
+                        or self._collects_multiple_values(node)):
+                    raise ValueError(
+                        f"{exc}: node {key}; base tile {retained.tileid}; source tile {source.tileid}"
+                    ) from exc
+                merged[key] = self._single_card_value(base_value, value, keep_base=True)
+                self._kept_base_values.append({
+                    "nodeId": key,
+                    "node": getattr(node, "name", key),
+                    "baseTile": str(retained.tileid),
+                    "sourceTile": str(source.tileid),
+                    "sourceResource": str(getattr(source, "resourceinstance_id", None)
+                                          or getattr(source, "resourceinstance", "")),
+                    "keptValue": base_value,
+                    "droppedValue": value,
+                })
         return merged
 
     def _validate_single_cards(self, base_tiles, sources, excluded=()):
         from copy import copy
 
+        from copy import deepcopy
+
+        # Original base values decide where single-value conflicts may keep the base.
+        self._original_base_data = {
+            str(tile.tileid): deepcopy(self._get_tile_data(tile)) for tile in base_tiles
+        }
+        self._kept_base_values = []
         # Simulate parent mappings and combined data before any source is written.
         contexts = {}
         parents = {}
@@ -2929,6 +3005,8 @@ class Resourcesmerge(BaseBulkEditor):
                         retained.parenttile = parent
                         candidates.append(retained)
                 parents[str(tile.tileid)] = retained
+        # The simulation's records are discarded; preview and write record their own.
+        self._kept_base_values = []
 
     def _single_card_parent(self, tile, base_tiles, base_resource):
         if not tile.parenttile:
@@ -3784,6 +3862,7 @@ class Resourcesmerge(BaseBulkEditor):
 
                 self._validate_single_cards(base_resource_tiles, merge_resources, excluded_tile_ids)
                 self._validate_incoming_references(base_resource, merge_resources)
+                internal_links = self._internal_links([base_resource, *merge_resources])
                 total_merge_counts = []
                 total_source_reference_counts = []
                 resourceids_of_related_resources = set()
@@ -3929,6 +4008,7 @@ class Resourcesmerge(BaseBulkEditor):
                     self._resource_delete(Resource.objects.get(pk=merge_resource))
 
                     self.get_tiles_value()
+                self._drop_internal_links(base_resource, internal_links)
                 # count related resources base after merge
                 count_of_related_resources, _ = self._count_related_resources(
                     base_resource
@@ -4008,6 +4088,10 @@ class Resourcesmerge(BaseBulkEditor):
                     {"resource": r, "sourceReferenceCount": c}
                     for r, c in total_source_reference_counts
                 ]
+                # Source values dropped because a single-value card kept its base value.
+                change_summary["keptBaseValues"] = list(getattr(self, "_kept_base_values", []))
+                # Links between cluster members, which would otherwise point the base at itself.
+                change_summary["droppedInternalLinks"] = list(getattr(self, "_dropped_internal_links", []))
                 if any(change_summary.values()):
                     load_details = event.load_details or {}
                     load_details["changeSummary"] = change_summary
