@@ -126,6 +126,39 @@ class ManagerLinkTests(unittest.TestCase):
                 self.assertEqual(self.h.relations[relid].resourceinstanceidto, "base")
         self.merge_and_undo(expect)
 
+    def test_emptied_required_node_deletes_its_tile_and_children_with_exact_undo(self):
+        # Review #7: a required "part of" pointing at the duplicate would be left empty.
+        h = self.h
+        default_node = h.merge.get_node
+        h.merge.get_node = lambda key: SimpleNamespace(
+            **vars(default_node(key)), isrequired=key in ("part", "refs"))
+        part = h.add_tile("base-part", "base", group="part",
+                          data={"part": [{"resourceId": "source", "resourceXresourceId": "rx"}]})
+        h.add_tile("base-part-note", "base", group="note", parent=part,
+                   data={"refs": [{"resourceId": "peer", "resourceXresourceId": "rp"}]})
+        self.relate("rx", "base", "source", tile="base-part")
+        self.relate("rp", "base", "peer", tile="base-part-note")
+        def expect():
+            self.assertNotIn("base-part", h.tiles)
+            self.assertNotIn("base-part-note", h.tiles)
+            self.assertEqual(set(h.relations), set())
+            dropped = self.event.load_details["changeSummary"]["droppedInternalLinks"]
+            self.assertEqual([(d["relationship"], d["nodeId"], d["tileDeleted"], d.get("removedWithTile"))
+                              for d in dropped], [("rx", "part", True, ["rp"])])
+        self.merge_and_undo(expect)
+
+    def test_optional_node_keeps_its_tile_and_is_saved_once(self):
+        h = self.h
+        h.add_tile("base-part", "base", group="part", data={
+            "part": [{"resourceId": "source", "resourceXresourceId": "rx"}], "note": "kept"})
+        self.relate("rx", "base", "source", tile="base-part")
+        def expect():
+            self.assertEqual(h.tiles["base-part"].data, {"part": None, "note": "kept"})
+            saves = [log for log in h.logs if log.edittype == "tile edit" and log.oldvalue[1] == "base-part"]
+            # One save re-points the reference to the base, one drops it.
+            self.assertEqual(len(saves), 2)
+        self.merge_and_undo(expect)
+
     def test_delete_and_edit_logs_record_no_nodegroup_for_manager_links(self):
         self.relate("rx", "source", "base")
         self.h.merge.run_load_task("user", LOAD_ID, "base", ["source"])

@@ -349,7 +349,9 @@ class UriMergeTests(unittest.TestCase):
         result = []
         for key in self.tiles:
             tile = self.get_tile(pk=key)
-            if all(getattr(tile, name) == value for name, value in kwargs.items()):
+            fields = {"parenttile_id": tile.parenttile.tileid if tile.parenttile else None}
+            if all((fields[name] if name in fields else getattr(tile, name)) == value
+                   for name, value in kwargs.items()):
                 result.append(tile)
         return Query(result)
 

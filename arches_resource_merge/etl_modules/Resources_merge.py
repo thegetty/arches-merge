@@ -780,31 +780,66 @@ class Resourcesmerge(BaseBulkEditor):
     def _drop_internal_links(self, base_resource: str, links: dict[str, dict]):
         """After the merge every internal link points base -> base; remove it (logged, so undo restores it)."""
         self._dropped_internal_links = []
-        for rxr in ResourceXResource.objects.filter(**{RXR_FROM_FIELD: base_resource}):
+        removed = set()
+        for rxr in list(ResourceXResource.objects.filter(**{RXR_FROM_FIELD: base_resource})):
             relid = str(rxr.resourcexid)
-            if relid not in links:
+            if relid not in links or relid in removed:
                 continue
             # Links made in the Related Resources manager have no tile: only the row is removed.
             tile_id = self._rxr_value(rxr, RXR_TILE_FIELD)
             tile = next(iter(Tile.objects.filter(tileid=tile_id)), None) if tile_id else None
             data = dict(self._get_tile_data(tile)) if tile else {}
-            dropped = False
+            nodes = []
+            required_emptied = False
             for key, value in data.items():
                 # A resource-instance value may be a list of references or a single reference.
                 refs = value if isinstance(value, list) else [value]
                 kept = [v for v in refs if not (isinstance(v, dict) and str(v.get("resourceXresourceId")) == relid)]
                 if len(kept) == len(refs):
                     continue
-                # shortcut: an emptied tile is kept with a null value; delete it if editors prefer.
                 data[key] = (kept or None) if isinstance(value, list) else None
+                nodes.append(key)
+                if data[key] is None and getattr(self.get_node(key), "isrequired", False):
+                    required_emptied = True
+            entry = {**links[relid], "baseTile": str(tile.tileid) if tile else None}
+            if required_emptied:
+                # A required node must not be left empty: the whole tile goes, logged for undo.
+                also_removed = [r for r in self._delete_tile_tree(tile, removed) if r != relid]
+                # Links to other resources held by the deleted tiles are listed with it.
+                outside = [r for r in also_removed if r not in links]
+                extra = {"tileDeleted": True, **({"removedWithTile": outside} if outside else {})}
+                for key in nodes:
+                    self._dropped_internal_links.append({**entry, "nodeId": key, **extra})
+                for other in also_removed:
+                    if other in links:
+                        self._dropped_internal_links.append(
+                            {**links[other], "nodeId": None, "baseTile": entry["baseTile"], "tileDeleted": True})
+                continue
+            if nodes:
                 tile.data = data
                 self._tile_save(tile)
-                self._dropped_internal_links.append({**links[relid], "nodeId": key, "baseTile": str(tile.tileid)})
-                dropped = True
-            if not dropped:
-                self._dropped_internal_links.append(
-                    {**links[relid], "nodeId": None, "baseTile": str(tile.tileid) if tile else None})
+            for key in nodes or [None]:
+                self._dropped_internal_links.append({**entry, "nodeId": key})
             self._resource_x_resource_delete(rxr)
+            removed.add(relid)
+
+    def _delete_tile_tree(self, tile, removed: set) -> list[str]:
+        """Delete a tile, its child tiles and their relationship rows, each logged.
+
+        Deleting the tile alone would cascade to these rows without an edit log,
+        and undo could not restore them. Returns the relationship ids removed.
+        """
+        deleted = []
+        for child in Tile.objects.filter(parenttile_id=tile.tileid):
+            deleted.extend(self._delete_tile_tree(child, removed))
+        for rxr in ResourceXResource.objects.filter(**{RXR_TILE_FIELD: tile.tileid}):
+            relid = str(rxr.resourcexid)
+            if relid not in removed:
+                self._resource_x_resource_delete(rxr)
+                removed.add(relid)
+                deleted.append(relid)
+        self._tile_delete(tile)
+        return deleted
 
     def _validate_incoming_references(self, base_resource: str, merge_resources: list[str]):
         sources = set(map(str, merge_resources))
