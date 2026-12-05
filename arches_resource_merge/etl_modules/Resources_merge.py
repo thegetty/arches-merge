@@ -1811,6 +1811,12 @@ class Resourcesmerge(BaseBulkEditor):
         ) = self.calculate_which_added_which_removed(
             base_resource, merge_resources, source_references_id
         )
+        # Single-value conflicts where the base value is kept and the source value dropped.
+        kept_base_values = list(
+            {(kept["sourceTile"], kept["nodeId"]): kept
+             for kept in getattr(self, "_kept_base_values", [])}.values()
+        )
+        kept_nodes = {(kept["sourceTile"], str(kept["nodeId"])) for kept in kept_base_values}
         node_group_ids: set[str] = set()
         tiles_per_nodegroup: dict[str, set[Tile]] = {}
         for merge_resource in merge_resources:
@@ -1872,6 +1878,10 @@ class Resourcesmerge(BaseBulkEditor):
                         )
                         for value in values:
                             tiledata.append((widget_label, value[0], value[1]))
+                    elif (str(tile.tileid), str(nodeid)) in kept_nodes:
+                        tiledata.append(
+                            (widget_label, datatype.get_display_value(tile, node), "kept_base")
+                        )
                     else:
                         tiledata.append(
                             (widget_label, datatype.get_display_value(tile, node))
@@ -1910,10 +1920,32 @@ class Resourcesmerge(BaseBulkEditor):
                 "data": node_group_details,
                 "dict_counts": dict_counts,
                 "user_name": user_name,
-                "kept_base_values": list(getattr(self, "_kept_base_values", [])),
+                "kept_base_values": [
+                    {**kept, "card": self._get_card_label(
+                        getattr(self.get_node(kept["nodeId"]), "nodegroup_id", None)),
+                     "keptText": self._preview_text(kept["keptValue"]),
+                     "droppedText": self._preview_text(kept["droppedValue"])}
+                    for kept in kept_base_values
+                ],
                 "internal_links_dropped": list(internal_links.values()),
             },
         }
+
+    @staticmethod
+    def _preview_text(value: Any, limit: int = 200) -> str:
+        """Short readable text of a raw node value for the preview warning."""
+        if value in (None, "", [], {}):
+            return ""
+        if isinstance(value, dict) and all(
+            isinstance(leaf, dict) and "value" in leaf for leaf in value.values()
+        ):
+            # A multilingual string: {"en": {"value": ..., "direction": ...}, ...}
+            text = " / ".join(str(leaf["value"]) for leaf in value.values() if leaf.get("value"))
+        elif isinstance(value, str):
+            text = value
+        else:
+            text = json.dumps(value, ensure_ascii=False, default=str)
+        return text if len(text) <= limit else text[: limit - 1] + "…"
 
     @staticmethod
     def _excluded_tile_ids(value) -> list[str]:
