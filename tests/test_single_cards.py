@@ -232,14 +232,24 @@ class SingleCardTests(unittest.TestCase):
         self.merge.get_source_references_ids=lambda graphid: []
         self.merge.get_name_card=lambda tile: ('Description', tile.nodegroup.nodegroupid)
         self.merge.get_card_name_by_nodegroupid=lambda nodegroupid: 'Description'
+        self.merge._get_card_label=lambda nodegroupid: 'Statement'
+        self.merge._get_widget_label=lambda node, nod: 'Description'
+        # A link between the two resources, held by a tile the user may exclude.
+        self.add_tile('link-tile','source',data={'ref':[{'resourceId':'base','resourceXresourceId':'rx'}]})
+        self.relations['rx']=SimpleNamespace(resourcexid='rx',resourceinstanceidfrom='source',
+                                             resourceinstanceidto='base',tileid='link-tile')
         before=self.snapshot()
-        for excluded in ('', '[]'):
+        for excluded, links in (('', ['rx']), ('[]', ['rx']), ('["link-tile"]', [])):
             with self.subTest(excluded=excluded):
                 request=SimpleNamespace(POST={'resourceBase':'base','mergeResources':'source',
                                               'excluded_tile_ids':excluded})
                 result=self.merge.recalculate_dict(request)
                 self.assertEqual(result['data']['info'],'Yes')
                 self.assertIn('Description',result['data']['dict_counts'])
+                # The warning is refreshed with the exclusions (review #5).
+                self.assertEqual([(k['sourceTile'],k['label']) for k in result['data']['kept_base_values']],
+                                 [('source-tile','Description')])
+                self.assertEqual([l['relationship'] for l in result['data']['internal_links_dropped']],links)
                 self.assertEqual(self.snapshot(),before)
         # A conflict the merge would refuse is reported, not raised.
         self.add_tile('other-tile','other',group='single',data={'text':'Other description'})

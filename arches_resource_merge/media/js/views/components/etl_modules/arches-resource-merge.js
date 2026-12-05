@@ -1267,6 +1267,8 @@ export const ViewModel = function (params) {
                     const normalized = normalizeDictCounts(dc);
                     self.dictCountsKeys(normalized.keys);
                     self.dictCountsTable(normalized.rows);
+                    self.keptBaseValues(data.result.kept_base_values || []);
+                    self.internalLinksDropped(data.result.internal_links_dropped || []);
 
                     // commit snapshot so button disables again
                     self.lastExcludedSnapshot(self.getExcludedSnapshot());

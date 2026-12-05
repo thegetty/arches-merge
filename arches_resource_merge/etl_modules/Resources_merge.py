@@ -1816,7 +1816,6 @@ class Resourcesmerge(BaseBulkEditor):
             self._validate_incoming_references(base_resource, merge_resources)
         except ValueError as exc:
             return {"success": True, "data": {"info": "No", "info_message": str(exc)}}
-        internal_links = self._internal_links([base_resource, *merge_resources])
         (
             _,
             _,
@@ -1828,11 +1827,7 @@ class Resourcesmerge(BaseBulkEditor):
         ) = self.calculate_which_added_which_removed(
             base_resource, merge_resources, source_references_id
         )
-        # Single-value conflicts where the base value is kept and the source value dropped.
-        kept_base_values = list(
-            {(kept["sourceTile"], kept["nodeId"]): kept
-             for kept in getattr(self, "_kept_base_values", [])}.values()
-        )
+        kept_base_values, internal_links = self._preview_drops(base_resource, merge_resources)
         kept_nodes = {(kept["sourceTile"], str(kept["nodeId"])) for kept in kept_base_values}
         node_group_ids: set[str] = set()
         tiles_per_nodegroup: dict[str, set[Tile]] = {}
@@ -1937,16 +1932,30 @@ class Resourcesmerge(BaseBulkEditor):
                 "data": node_group_details,
                 "dict_counts": dict_counts,
                 "user_name": user_name,
-                "kept_base_values": [
-                    {**kept, "card": self._get_card_label(
-                        getattr(self.get_node(kept["nodeId"]), "nodegroup_id", None)),
-                     "keptText": self._preview_text(kept["keptValue"]),
-                     "droppedText": self._preview_text(kept["droppedValue"])}
-                    for kept in kept_base_values
-                ],
-                "internal_links_dropped": list(internal_links.values()),
+                "kept_base_values": kept_base_values,
+                "internal_links_dropped": internal_links,
             },
         }
+
+    def _preview_drops(self, base_resource: str, merge_resources: list[str], excluded=()):
+        """What the merge will drop, for the preview warning: run after the preview pass.
+
+        Single-value conflicts that keep the base value (listed once each), and
+        links between the merged resources.
+        """
+        kept_base_values = []
+        for kept in {(k["sourceTile"], k["nodeId"]): k
+                     for k in getattr(self, "_kept_base_values", [])}.values():
+            node = self.get_node(kept["nodeId"])
+            kept_base_values.append({
+                **kept,
+                "card": self._get_card_label(getattr(node, "nodegroup_id", None)),
+                "label": self._get_widget_label(node, node) or kept["node"],
+                "keptText": self._preview_text(kept["keptValue"]),
+                "droppedText": self._preview_text(kept["droppedValue"]),
+            })
+        links = self._internal_links([base_resource, *merge_resources], excluded)
+        return kept_base_values, list(links.values())
 
     @staticmethod
     def _preview_text(value: Any, limit: int = 200) -> str:
@@ -2012,12 +2021,16 @@ class Resourcesmerge(BaseBulkEditor):
         _, _, _, _, dict_counts, _, _ = self.calculate_which_added_which_removed(
             base_resource, merge_resources, source_references_id, excluded
         )
+        kept_base_values, internal_links = self._preview_drops(base_resource, merge_resources, excluded)
 
         return {
             "success": True,
             "data": {
                 "info": "Yes",
                 "dict_counts": dict_counts,
+                # Exclusions change what is dropped, so the warning is refreshed too.
+                "kept_base_values": kept_base_values,
+                "internal_links_dropped": internal_links,
             },
         }
 

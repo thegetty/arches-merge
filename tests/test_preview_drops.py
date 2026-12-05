@@ -65,7 +65,7 @@ class PreviewDropTests(unittest.TestCase):
         result = self.merge.get_mergeable_nodegroups(request)["data"]
         self.assertEqual(result["info"], "Yes")
         (kept,) = result["kept_base_values"]
-        self.assertEqual((kept["card"], kept["node"], kept["keptText"], kept["droppedText"]),
+        self.assertEqual((kept["card"], kept["label"], kept["keptText"], kept["droppedText"]),
                          ("Statement", "Description", "Base description", "Duplicate description"))
         self.assertEqual([link["relationship"] for link in result["internal_links_dropped"]], ["rx"])
         (tile,) = result["data"][0]["tiles"]

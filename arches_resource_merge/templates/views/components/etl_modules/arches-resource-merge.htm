@@ -192,8 +192,8 @@
                     </strong>
                     <ul data-bind="foreach: keptBaseValues">
                         <li>
-                            <strong data-bind="text: (card ? card + ' / ' : '') + node"></strong>
-                            {% trans "on" %} <span class="mono" data-bind="text: sourceResource"></span>:
+                            <strong data-bind="text: (card ? card + ' / ' : '') + (label || node)"></strong>
+                            {% trans "on" %} <span data-bind="text: $component.getResourceDisplay(sourceResource)"></span>:
                             &ldquo;<span data-bind="text: droppedText"></span>&rdquo;
                             &mdash; {% trans "the base value is kept:" %}
                             &ldquo;<span data-bind="text: keptText"></span>&rdquo;
@@ -208,7 +208,7 @@
                     </strong>
                     <ul data-bind="foreach: internalLinksDropped">
                         <li>
-                            <span class="mono" data-bind="text: from + ' → ' + to"></span>
+                            <span data-bind="text: $component.getResourceDisplay(from) + ' → ' + $component.getResourceDisplay(to)"></span>
                             <!-- ko if: tileWillBeDeleted -->
                             &mdash; {% trans "its node is required, so the whole tile holding it (with its child tiles and their links) will be deleted" %}
                             <!-- /ko -->
