@@ -169,8 +169,11 @@ timespan:
   (`kept_base_values`) and in the load's change summary (`keptBaseValues`).
   Native undo restores the dropped source tile exactly.
 - The merge is still refused for conflicts in resource-instance and multi-value
-  nodes, conflicts between merge resources when the base value is blank, pending
-  provisional edits, and ambiguous parent context.
+  nodes, conflicts between merge resources over a value the base left blank,
+  pending provisional edits, and ambiguous parent context. This is decided per
+  part of the value: if the base has an English description but no French one,
+  two merge resources with different French descriptions are refused, whatever
+  their order.
 
 ## Links Between Merged Resources
 

@@ -176,6 +176,34 @@ class SingleCardTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'Conflicting nonblank'):
             self.merge._process_merge_tile('source',source,'base',[base])
 
+    def test_conflict_between_sources_on_a_leaf_the_base_left_blank_is_refused_in_any_order(self):
+        # Review #3: base has "en", both duplicates fill "fr" differently.
+        def text(**values):
+            return {'text':{lang:{'value':value,'direction':'ltr'} for lang,value in values.items()}}
+        for order in (['first','second'],['second','first']):
+            with self.subTest(order=order):
+                self.setUp()
+                base=self.add_tile('base-tile','base',group='single',data=text(en='Bridge'))
+                self.add_tile('first-tile','first',group='single',data=text(fr='Pont'))
+                self.add_tile('second-tile','second',group='single',data=text(fr='Passerelle'))
+                before=self.snapshot()
+                with self.assertRaisesRegex(ValueError,'Conflicting nonblank.*node text'):
+                    self.merge._validate_single_cards([base],order)
+                self.assertEqual(self.snapshot(),before)
+                # One duplicate alone fills the blank language and keeps nothing.
+                self.merge._validate_single_cards([base],order[:1])
+                self.preview(order[0])
+                self.assertEqual(self.merge._kept_base_values,[])
+        # A leaf the base had is still kept, and the report names the original base value.
+        self.setUp()
+        base=self.add_tile('base-tile','base',group='single',data=text(en='Bridge'))
+        self.add_tile('first-tile','first',group='single',data=text(fr='Pont'))
+        self.add_tile('second-tile','second',group='single',data=text(en='Viaduct',fr='Pont'))
+        self.merge._validate_single_cards([base],['first','second'])
+        self.preview('first','second')
+        self.assertEqual([(v['sourceTile'],v['keptValue']) for v in self.merge._kept_base_values],
+                         [('second-tile',text(en='Bridge')['text'])])
+
     def test_recalculate_validates_before_counting_like_the_preview(self):
         # Review B1: preview approved a single-value conflict, Recalculate then raised a 500.
         self.add_tile('base-tile','base',group='single',data={'text':'Base description'})

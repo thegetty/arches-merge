@@ -2851,7 +2851,14 @@ class Resourcesmerge(BaseBulkEditor):
         return self.datatype_factory.get_instance(node.datatype).collects_multiple_values()
 
     @staticmethod
-    def _single_card_value(base, source, keep_base=False):
+    def _single_card_value(base, source, keep_base=False, original=None):
+        """Merge one node value of a single-value card.
+
+        With keep_base, a conflict keeps the current value only where the matching
+        leaf of the original base value (before any merge resource) was nonblank,
+        for example one language of a multilingual string. A conflict between two
+        merge resources over a leaf the base left blank is refused in any order.
+        """
         if base == source or source in (None, "", [], {}):
             return base
         if base in (None, "", [], {}):
@@ -2863,7 +2870,7 @@ class Resourcesmerge(BaseBulkEditor):
                     and isinstance(item, dict) and old.get("resourceId")
                     and old.get("resourceId") == item.get("resourceId")), None)
                 if duplicate is not None:
-                    merged[merged.index(duplicate)] = Resourcesmerge._single_card_value(duplicate, item, keep_base)
+                    merged[merged.index(duplicate)] = Resourcesmerge._single_card_value(duplicate, item)
                 elif item not in merged:
                     merged.append(item)
             return merged
@@ -2872,9 +2879,12 @@ class Resourcesmerge(BaseBulkEditor):
             for key, value in source.items():
                 if key == "resourceXresourceId" and base.get("resourceId") == source.get("resourceId"):
                     continue
-                merged[key] = Resourcesmerge._single_card_value(base.get(key), value, keep_base)
+                merged[key] = Resourcesmerge._single_card_value(
+                    base.get(key), value, keep_base,
+                    original.get(key) if isinstance(original, dict) else None,
+                )
             return merged
-        if keep_base:
+        if keep_base and original not in (None, "", [], {}):
             return base
         raise ValueError("Conflicting nonblank values in a single-occurrence card")
 
@@ -2902,7 +2912,14 @@ class Resourcesmerge(BaseBulkEditor):
                     raise ValueError(
                         f"{exc}: node {key}; base tile {retained.tileid}; source tile {source.tileid}"
                     ) from exc
-                merged[key] = self._single_card_value(base_value, value, keep_base=True)
+                try:
+                    merged[key] = self._single_card_value(
+                        base_value, value, keep_base=True, original=original
+                    )
+                except ValueError as leaf_exc:
+                    raise ValueError(
+                        f"{leaf_exc}: node {key}; base tile {retained.tileid}; source tile {source.tileid}"
+                    ) from leaf_exc
                 self._kept_base_values.append({
                     "nodeId": key,
                     "node": getattr(node, "name", key),
@@ -2910,7 +2927,7 @@ class Resourcesmerge(BaseBulkEditor):
                     "sourceTile": str(source.tileid),
                     "sourceResource": str(getattr(source, "resourceinstance_id", None)
                                           or getattr(source, "resourceinstance", "")),
-                    "keptValue": base_value,
+                    "keptValue": original,
                     "droppedValue": value,
                 })
         return merged
