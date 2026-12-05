@@ -3,7 +3,6 @@ import logging
 from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
-import re
 
 from arches import __version__ as arches_version
 import arches.app.utils.task_management as task_management
@@ -180,9 +179,7 @@ class Resourcesmerge(BaseBulkEditor):
         edit.oldvalue = self._serialize_obj(old_resource_x_resource)
         edit.newvalue = self._serialize_obj(resource_x_resource)
         edit.timestamp = datetime.now()
-        edit.nodegroupid = getattr(
-            resource_x_resource, RXR_NODE_FIELD
-        ).nodegroup.nodegroupid
+        edit.nodegroupid = self._rxr_nodegroup_id(resource_x_resource)
         edit.edittype = "resourcexresource edit"
         edit.transactionid = UUID(self.loadid)
         edit.save()
@@ -193,9 +190,7 @@ class Resourcesmerge(BaseBulkEditor):
         edit.oldvalue = self._serialize_obj(resource_x_resource)
         edit.timestamp = datetime.now()
         edit.edittype = "resourcexresource delete"
-        edit.nodegroupid = getattr(
-            resource_x_resource, RXR_NODE_FIELD
-        ).nodegroup.nodegroupid
+        edit.nodegroupid = self._rxr_nodegroup_id(resource_x_resource)
         edit.transactionid = UUID(self.loadid)
         edit.save()
 
@@ -748,20 +743,38 @@ class Resourcesmerge(BaseBulkEditor):
         return tile.data or {}
 
     @staticmethod
-    def _rxr_value(rxr, field: str) -> str:
-        value = getattr(rxr, f"{field}_id", None) or getattr(rxr, field)
+    def _rxr_value(rxr, field: str) -> str | None:
+        """Id of a relationship row's related object, or None when unset.
+
+        Rows made in the Related Resources manager have no tile and no node.
+        """
+        value = getattr(rxr, f"{field}_id", None)
+        if value is None:
+            value = getattr(rxr, field, None)
+        if value is None:
+            return None
         return str(getattr(value, "pk", getattr(value, "tileid", value)))
 
-    def _internal_links(self, members: list[str]) -> dict[str, dict]:
-        """Relationship rows between two resources of the merge cluster, found before any change."""
+    @staticmethod
+    def _rxr_nodegroup_id(rxr) -> str | None:
+        node = getattr(rxr, RXR_NODE_FIELD, None)
+        return str(node.nodegroup_id) if node is not None else None
+
+    def _internal_links(self, members: list[str], excluded=()) -> dict[str, dict]:
+        """Relationship rows between two resources of the merge cluster, found before any change.
+
+        Rows held by excluded tiles are left out: those tiles are deleted, not merged.
+        """
         members = set(map(str, members))
+        excluded = set(map(str, excluded or ()))
         links = {}
         for member in members:
             for rxr in ResourceXResource.objects.filter(**{RXR_FROM_FIELD: member}):
                 target = self._rxr_value(rxr, RXR_TO_FIELD)
-                if target in members:
+                tile = self._rxr_value(rxr, RXR_TILE_FIELD)
+                if target in members and tile not in excluded:
                     links[str(rxr.resourcexid)] = {"relationship": str(rxr.resourcexid), "from": member,
-                                                   "to": target, "tile": self._rxr_value(rxr, RXR_TILE_FIELD)}
+                                                   "to": target, "tile": tile}
         return links
 
     def _drop_internal_links(self, base_resource: str, links: dict[str, dict]):
@@ -772,8 +785,8 @@ class Resourcesmerge(BaseBulkEditor):
             if relid not in links:
                 continue
             # Links made in the Related Resources manager have no tile: only the row is removed.
-            has_tile = (getattr(rxr, f"{RXR_TILE_FIELD}_id", None) or getattr(rxr, RXR_TILE_FIELD, None)) is not None
-            tile = next(iter(Tile.objects.filter(tileid=self._rxr_value(rxr, RXR_TILE_FIELD))), None) if has_tile else None
+            tile_id = self._rxr_value(rxr, RXR_TILE_FIELD)
+            tile = next(iter(Tile.objects.filter(tileid=tile_id)), None) if tile_id else None
             data = dict(self._get_tile_data(tile)) if tile else {}
             dropped = False
             for key, value in data.items():
@@ -3862,7 +3875,9 @@ class Resourcesmerge(BaseBulkEditor):
 
                 self._validate_single_cards(base_resource_tiles, merge_resources, excluded_tile_ids)
                 self._validate_incoming_references(base_resource, merge_resources)
-                internal_links = self._internal_links([base_resource, *merge_resources])
+                internal_links = self._internal_links(
+                    [base_resource, *merge_resources], excluded_tile_ids
+                )
                 total_merge_counts = []
                 total_source_reference_counts = []
                 resourceids_of_related_resources = set()
@@ -3949,15 +3964,18 @@ class Resourcesmerge(BaseBulkEditor):
                 logger.warning("Done, deleting old resources...")
 
                 for merge_resource in merge_resources:
-                    relations = ResourceXResource.objects.filter(
-                        **{RXR_TO_FIELD: merge_resource}
+                    relations = list(
+                        ResourceXResource.objects.filter(**{RXR_TO_FIELD: merge_resource})
                     )
-                    relation_tile_ids: list[str] = list(
-                        map(lambda x: str(getattr(x, RXR_TILE_FIELD)), relations)
+                    # Rows made in the Related Resources manager have no tile:
+                    # there is no tile data to rewrite, but the row is still re-pointed below.
+                    relation_tile_ids = dict.fromkeys(
+                        tile_id
+                        for tile_id in (self._rxr_value(rxr, RXR_TILE_FIELD) for rxr in relations)
+                        if tile_id is not None
                     )
                     for relation_tile_id in relation_tile_ids:
-                        match = re.search(r"\((.*?)\)", relation_tile_id)
-                        relation_tile = Tile.objects.get(tileid=match.group(1))
+                        relation_tile = Tile.objects.get(tileid=relation_tile_id)
                         infoTiledata = self._get_tile_data(relation_tile)
 
                         for key in infoTiledata:
@@ -3967,12 +3985,8 @@ class Resourcesmerge(BaseBulkEditor):
                                         if resources["resourceId"] == merge_resource:
                                             resources["resourceId"] = base_resource
                             elif isinstance(infoTiledata[key], dict):
-                                if "resourceId" in infoTiledata:
-                                    if (
-                                        infoTiledata[key]["resourceId"]
-                                        == merge_resource
-                                    ):
-                                        infoTiledata["resourceId"] = base_resource
+                                if infoTiledata[key].get("resourceId") == merge_resource:
+                                    infoTiledata[key]["resourceId"] = base_resource
 
                         relation_tile.data = infoTiledata
                         self._tile_save(relation_tile)
@@ -3994,7 +4008,13 @@ class Resourcesmerge(BaseBulkEditor):
                     for rxr in ResourceXResource.objects.filter(
                         **{RXR_FROM_FIELD: merge_resource}
                     ):
-                        self._resource_x_resource_delete(rxr)
+                        if self._rxr_value(rxr, RXR_TILE_FIELD) is None:
+                            # A Related Resources manager link moves to the base;
+                            # one that now points base -> base is dropped by _drop_internal_links.
+                            setattr(rxr, RXR_FROM_FIELD, Resource.objects.get(pk=base_resource))
+                            self._resource_x_resource_save(rxr)
+                        else:
+                            self._resource_x_resource_delete(rxr)
                     _ = GeoJSONGeometry.objects.filter(
                         resourceinstance=merge_resource
                     ).delete()

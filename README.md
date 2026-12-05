@@ -181,6 +181,10 @@ both the tile value and the relationship row. They are listed in preview
 (`internal_links_dropped`) and in the load's change summary (`droppedInternalLinks`).
 Native undo restores them exactly.
 
+Links made in the Related Resources manager have no tile and no node. A link from
+another resource to a merge resource is re-pointed to the base, and a link from a
+merge resource to another resource is moved to the base. Undo restores both.
+
 ## URI Merging
 
 Equivalent URI tiles collapse into one entry when they use the same URL node,
