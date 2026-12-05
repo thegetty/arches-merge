@@ -2963,9 +2963,6 @@ class Resourcesmerge(BaseBulkEditor):
         for key, value in source_data.items():
             base_value = base_data.get(key)
             node = self.get_node(key)
-            # Preserve the existing base-label precedence for top-level cards.
-            if node.name in ("_label", "label") and retained.parenttile is None and source.parenttile is None:
-                continue
             if self._collects_multiple_values(node):
                 base_value, value = _list_values(base_value), _list_values(value)
             try:

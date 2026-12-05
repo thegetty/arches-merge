@@ -164,7 +164,8 @@ timespan:
 
 - A blank base value is filled from the merge resource.
 - When both values are nonblank and differ, the base value is kept. A language
-  the base lacks is still filled. Top-level labels have always kept the base value.
+  the base lacks is still filled. No node is treated differently because of its
+  name: a label follows the same rules as any other single value.
 - Each kept base value and the dropped source value is listed in preview
   (`kept_base_values`). The load's change summary (`keptBaseValues`) records
   the node and tile ids, without the values. Native undo restores the dropped

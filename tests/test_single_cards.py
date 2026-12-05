@@ -14,49 +14,68 @@ class SingleCardTests(unittest.TestCase):
             name='_label' if key=='label-node' else key,
             datatype='resource-instance-list' if key=='ref' else 'domain-value-list' if key=='domains' else 'date' if key=='birth-date' else 'string')
 
-    def test_group_and_place_labels_keep_base_and_unload_exactly(self):
+    def test_labels_follow_the_single_value_rules_whatever_the_node_name(self):
+        # No node is treated specially by name: a label keeps a nonblank base value
+        # (and reports it) and fills a blank one, at the top level or nested.
         source_value = {'en': {'value': 'Source label', 'direction': 'ltr'}}
-        for label_name, field in [('_label', 'label-node'), ('label', 'text')]:
-            base_values = [{field: {'en': {'value': 'Base label', 'direction': 'ltr'}}},
-                           {field: None}, {field: {}}, {}]
+        for node_name in ['_label', 'label', 'title']:
+            base_values = [{'text': {'en': {'value': 'Base label', 'direction': 'ltr'}}},
+                           {'text': None}, {'text': {}}, {}]
             for base_data in base_values:
-                with self.subTest(label_name=label_name, base_data=base_data):
-                    self.setUp()
-                    self.merge.get_node = lambda key: SimpleNamespace(name=label_name, datatype='string')
-                    base = self.add_tile('base-label', 'base', group='single', data=base_data)
-                    source = self.add_tile('source-label', 'source', group='single', data={field: source_value})
-                    before = self.snapshot()
-                    self.merge._validate_single_cards([base], ['source'])
-                    self.preview('source')
-                    self.assertEqual(self.snapshot(), before)
-                    self.execute('source')
-                    self.assertEqual(self.tiles['base-label'].data, base_data)
-                    self.assertNotIn('source-label', self.tiles)
-                    self.merge.reverse_edit_log_entries('test-load')
-                    self.assertEqual(self.snapshot(), before)
-                    if base_data.get(field):
-                        # Nested labels are ordinary single-value nodes: the base value is kept.
-                        base.parenttile = SimpleNamespace(tileid='parent')
-                        source.parenttile = SimpleNamespace(tileid='other-parent')
-                        self.assertEqual(self.merge._single_card_data(base, source), base_data)
+                for nested in (False, True):
+                    with self.subTest(node_name=node_name, base_data=base_data, nested=nested):
+                        self.setUp()
+                        self.merge.get_node = lambda key: SimpleNamespace(name=node_name, datatype='string')
+                        parents = {}
+                        if nested:
+                            for owner in ('base', 'source'):
+                                parents[owner] = self.add_tile(owner+'-root', owner, group='single', data={})
+                        base = self.add_tile('base-label', 'base', group='single-child',
+                                             parent=parents.get('base'), data=base_data)
+                        self.tiles['base-label'].nodegroup.cardinality = '1'
+                        base.nodegroup.cardinality = '1'
+                        self.add_tile('source-label', 'source', group='single-child',
+                                      parent=parents.get('source'), data={'text': source_value})
+                        self.tiles['source-label'].nodegroup.cardinality = '1'
+                        before = self.snapshot()
+                        base_tiles = self.filter_tiles(resourceinstance='base')
+                        self.merge._validate_single_cards(base_tiles, ['source'])
+                        self.preview('source')
+                        self.assertEqual(self.snapshot(), before)
+                        self.merge._validate_single_cards(base_tiles, ['source'])
+                        self.execute('source')
+                        base_had_label = bool(base_data.get('text'))
+                        self.assertEqual(self.tiles['base-label'].data,
+                                         base_data if base_had_label else {'text': source_value})
+                        self.assertEqual([k['sourceTile'] for k in self.merge._kept_base_values],
+                                         ['source-label'] if base_had_label else [])
+                        self.assertNotIn('source-label', self.tiles)
+                        self.merge.reverse_edit_log_entries('test-load')
+                        self.assertEqual(self.snapshot(), before)
 
     def test_source_label_transfers_when_base_has_no_label_card(self):
-        for owners in [('source',),('source','other')]:
+        self.add_tile('source-label','source',group='single',
+                      data={'label-node':{'en':{'value':'source','direction':'ltr'}}})
+        before=self.snapshot()
+        self.merge._validate_single_cards([],['source'])
+        self.assertIn('source-label',self.preview('source'))
+        self.assertEqual(self.snapshot(),before)
+        self.execute('source')
+        self.assertEqual(self.tiles['source-label'].resourceinstance,'base')
+        self.assertEqual(self.tiles['source-label'].data['label-node']['en']['value'],'source')
+        self.merge.reverse_edit_log_entries('test-load')
+        self.assertEqual(self.snapshot(),before)
+
+    def test_two_sources_with_different_labels_and_no_base_label_are_refused(self):
+        # Labels are not special: without a base value, the first source no longer wins by order.
+        for owners in (['source','other'],['other','source']):
             with self.subTest(owners=owners):
                 self.setUp()
                 for owner in owners:
                     self.add_tile(owner+'-label',owner,group='single',
                                   data={'label-node':{'en':{'value':owner,'direction':'ltr'}}})
-                before=self.snapshot()
-                self.merge._validate_single_cards([],list(owners))
-                self.assertIn('source-label',self.preview(*owners))
-                self.assertEqual(self.snapshot(),before)
-                self.execute(*owners)
-                self.assertEqual(self.tiles['source-label'].resourceinstance,'base')
-                self.assertEqual(self.tiles['source-label'].data['label-node']['en']['value'],'source')
-                self.assertNotIn('other-label',self.tiles)
-                self.merge.reverse_edit_log_entries('test-load')
-                self.assertEqual(self.snapshot(),before)
+                with self.assertRaisesRegex(ValueError,'Conflicting nonblank'):
+                    self.merge._validate_single_cards([],owners)
 
     def test_nested_single_value_conflicts_keep_base_and_replay_exactly(self):
         # Child single-value cards (e.g. a timespan under Group Formation) keep the base value.
