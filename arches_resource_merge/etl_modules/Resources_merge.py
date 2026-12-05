@@ -1880,6 +1880,15 @@ class Resourcesmerge(BaseBulkEditor):
             },
         }
 
+    @staticmethod
+    def _excluded_tile_ids(value) -> list[str]:
+        """Excluded tile ids as a list; the UI posts them as a JSON array string."""
+        if not value:
+            return []
+        if isinstance(value, str):
+            value = json.loads(value)
+        return [str(tile_id) for tile_id in value]
+
     def recalculate_dict(self, request: HttpRequest):
         base_resource: str | None = request.POST.get("resourceBase", None)
         merge_resources: list[str] = request.POST.get("mergeResources", "").split(",")
@@ -1909,8 +1918,15 @@ class Resourcesmerge(BaseBulkEditor):
                     "info_message": f"The resource with ID {base_resource} does not exist",
                 },
             }
+        excluded = self._excluded_tile_ids(tiles_excluded)
+        # Validate first, as the preview does: it records the base values that
+        # single-value conflicts may keep.
+        try:
+            self._validate_single_cards(base_resource_tiles, merge_resources, excluded)
+        except ValueError as exc:
+            return {"success": True, "data": {"info": "No", "info_message": str(exc)}}
         _, _, _, _, dict_counts, _, _ = self.calculate_which_added_which_removed(
-            base_resource, merge_resources, source_references_id, tiles_excluded
+            base_resource, merge_resources, source_references_id, excluded
         )
 
         return {
@@ -3857,8 +3873,7 @@ class Resourcesmerge(BaseBulkEditor):
         if not self.user:
             self.user = User.objects.get(pk=userid)
 
-        if excluded_tile_ids is None:
-            excluded_tile_ids = []
+        excluded_tile_ids = self._excluded_tile_ids(excluded_tile_ids)
         database_merged = False
         try:
             with transaction.atomic():

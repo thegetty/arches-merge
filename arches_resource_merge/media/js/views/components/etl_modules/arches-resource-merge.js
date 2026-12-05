@@ -1267,7 +1267,7 @@ export const ViewModel = function (params) {
                     self.alert(
                         new JsonErrorAlertViewModel(
                             "ep-alert-red",
-                            data.data.info_message || "Recalculation failed",
+                            data.result?.info_message || "Recalculation failed",
                             null,
                             function () {},
                         ),

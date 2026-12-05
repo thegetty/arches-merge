@@ -176,6 +176,32 @@ class SingleCardTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'Conflicting nonblank'):
             self.merge._process_merge_tile('source',source,'base',[base])
 
+    def test_recalculate_validates_before_counting_like_the_preview(self):
+        # Review B1: preview approved a single-value conflict, Recalculate then raised a 500.
+        self.add_tile('base-tile','base',group='single',data={'text':'Base description'})
+        self.add_tile('source-tile','source',group='single',data={'text':'Duplicate description'})
+        self.ns['Resource']=SimpleNamespace(objects=SimpleNamespace(get=lambda **kw: SimpleNamespace(graph_id='graph')))
+        self.ns['Graph']=SimpleNamespace(objects=SimpleNamespace(get=lambda **kw: SimpleNamespace(graphid='graph')))
+        self.merge.get_source_references_ids=lambda graphid: []
+        self.merge.get_name_card=lambda tile: ('Description', tile.nodegroup.nodegroupid)
+        self.merge.get_card_name_by_nodegroupid=lambda nodegroupid: 'Description'
+        before=self.snapshot()
+        for excluded in ('', '[]'):
+            with self.subTest(excluded=excluded):
+                request=SimpleNamespace(POST={'resourceBase':'base','mergeResources':'source',
+                                              'excluded_tile_ids':excluded})
+                result=self.merge.recalculate_dict(request)
+                self.assertEqual(result['data']['info'],'Yes')
+                self.assertIn('Description',result['data']['dict_counts'])
+                self.assertEqual(self.snapshot(),before)
+        # A conflict the merge would refuse is reported, not raised.
+        self.add_tile('other-tile','other',group='single',data={'text':'Other description'})
+        self.tiles['base-tile'].data={'text':None}
+        request=SimpleNamespace(POST={'resourceBase':'base','mergeResources':'source,other'})
+        result=self.merge.recalculate_dict(request)
+        self.assertEqual(result['data']['info'],'No')
+        self.assertIn('Conflicting nonblank',result['data']['info_message'])
+
     def test_multi_value_datatype_unions_instead_of_conflicting(self):
         # domain-value-list is detected through collects_multiple_values().
         base=self.add_tile('base-tile','base',group='single',data={'domains':['a']})
