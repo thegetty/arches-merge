@@ -2968,9 +2968,7 @@ class Resourcesmerge(BaseBulkEditor):
         return merged
 
     def _validate_single_cards(self, base_tiles, sources, excluded=()):
-        from copy import copy
-
-        from copy import deepcopy
+        from copy import copy, deepcopy
 
         # Original base values decide where single-value conflicts may keep the base.
         self._original_base_data = {

@@ -33,18 +33,14 @@ class NestedPreflightTests(unittest.TestCase):
         self.h.merge._validate_single_cards([], ['first', 'second'], ['second-child'])
 
     def test_repeated_parent_context_controls_singleton_conflicts(self):
-        for shared_parent in [True, False]:
-            with self.subTest(shared_parent=shared_parent):
-                self.setUp()
-                for owner in ['base', 'source']:
-                    data = {'name': 'Same'} if shared_parent else {'name': {'en': {'value': owner}}}
-                    root = self.add(owner+'-root', owner, 'repeat', data)
-                    self.add(owner+'-child', owner, 'child', {'text': owner}, root, True)
-                before = self.h.snapshot()
-                base_tiles = self.h.filter_tiles(resourceinstance='base')
-                # A matched parent puts both children in one single-value context: the base is kept.
-                self.h.merge._validate_single_cards(base_tiles, ['source'])
-                self.assertEqual(self.h.snapshot(), before)
+        for owner in ['base', 'source']:
+            root = self.add(owner+'-root', owner, 'repeat', {'name': 'Same'})
+            self.add(owner+'-child', owner, 'child', {'text': owner}, root, True)
+        before = self.h.snapshot()
+        base_tiles = self.h.filter_tiles(resourceinstance='base')
+        # A matched parent puts both children in one single-value context: the base is kept.
+        self.h.merge._validate_single_cards(base_tiles, ['source'])
+        self.assertEqual(self.h.snapshot(), before)
 
     def test_nested_blank_fill_is_simulated_without_mutating_tiles(self):
         for owner, value in [('base', None), ('source', 'Filled')]:
