@@ -166,8 +166,9 @@ timespan:
 - When both values are nonblank and differ, the base value is kept. A language
   the base lacks is still filled. Top-level labels have always kept the base value.
 - Each kept base value and the dropped source value is listed in preview
-  (`kept_base_values`) and in the load's change summary (`keptBaseValues`).
-  Native undo restores the dropped source tile exactly.
+  (`kept_base_values`). The load's change summary (`keptBaseValues`) records
+  the node and tile ids, without the values. Native undo restores the dropped
+  source tile exactly.
 - The merge is still refused for conflicts in resource-instance and multi-value
   nodes, conflicts between merge resources over a value the base left blank,
   pending provisional edits, and ambiguous parent context. This is decided per

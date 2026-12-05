@@ -4176,7 +4176,11 @@ class Resourcesmerge(BaseBulkEditor):
                     for r, c in total_source_reference_counts
                 ]
                 # Source values dropped because a single-value card kept its base value.
-                change_summary["keptBaseValues"] = list(getattr(self, "_kept_base_values", []))
+                # Only ids and node names: values can be large (geometry), and undo uses the edit log.
+                change_summary["keptBaseValues"] = [
+                    {key: kept[key] for key in ("nodeId", "node", "baseTile", "sourceTile", "sourceResource")}
+                    for kept in getattr(self, "_kept_base_values", [])
+                ]
                 # Links between cluster members, which would otherwise point the base at itself.
                 change_summary["droppedInternalLinks"] = list(getattr(self, "_dropped_internal_links", []))
                 if any(change_summary.values()):

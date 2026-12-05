@@ -159,6 +159,17 @@ class ManagerLinkTests(unittest.TestCase):
             self.assertEqual(len(saves), 2)
         self.merge_and_undo(expect)
 
+    def test_load_log_keeps_ids_and_node_names_not_values(self):
+        kept = {"nodeId": "geom", "node": "Geometry", "baseTile": "base-name", "sourceTile": "source-geom",
+                "sourceResource": "source", "keptValue": {"features": ["large"]},
+                "droppedValue": {"features": ["larger"]}}
+        def validate(*args):
+            self.h.merge._kept_base_values = [dict(kept)]
+        self.h.merge._validate_single_cards = validate
+        self.h.merge.run_load_task("user", LOAD_ID, "base", ["source"])
+        summary = self.event.load_details["changeSummary"]["keptBaseValues"]
+        self.assertEqual(summary, [{k: v for k, v in kept.items() if not k.endswith("Value")}])
+
     def test_delete_and_edit_logs_record_no_nodegroup_for_manager_links(self):
         self.relate("rx", "source", "base")
         self.h.merge.run_load_task("user", LOAD_ID, "base", ["source"])
