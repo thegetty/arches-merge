@@ -28,7 +28,8 @@ def load_merge_methods():
             body.append(item)
     module = ast.parse("from __future__ import annotations\nimport json")
     module.body.extend(body)
-    namespace = {"RXR_FROM_FIELD": "resourceinstanceidfrom", "RXR_TO_FIELD": "resourceinstanceidto", "RXR_TILE_FIELD": "tileid",
+    namespace = {"RXR_FROM_FIELD": "resourceinstanceidfrom", "RXR_TO_FIELD": "resourceinstanceidto",
+                 "RXR_TILE_FIELD": "tileid", "RXR_NODE_FIELD": "nodeid",
                  "DjangoJSONEncoder": json.JSONEncoder, "datetime": datetime, "transaction": MagicMock()}
     exec(compile(ast.fix_missing_locations(module), str(path), "exec"), namespace)
     return namespace

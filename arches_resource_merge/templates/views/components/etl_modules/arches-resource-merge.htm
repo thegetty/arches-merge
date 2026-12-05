@@ -207,7 +207,12 @@
                         {% trans "link(s) between the merged resources will be removed, because they would link the base resource to itself:" %}
                     </strong>
                     <ul data-bind="foreach: internalLinksDropped">
-                        <li class="mono" data-bind="text: from + ' → ' + to"></li>
+                        <li>
+                            <span class="mono" data-bind="text: from + ' → ' + to"></span>
+                            <!-- ko if: tileWillBeDeleted -->
+                            &mdash; {% trans "its node is required, so the whole tile holding it (with its child tiles and their links) will be deleted" %}
+                            <!-- /ko -->
+                        </li>
                     </ul>
                 </div>
             </div>

@@ -773,14 +773,31 @@ class Resourcesmerge(BaseBulkEditor):
                 target = self._rxr_value(rxr, RXR_TO_FIELD)
                 tile = self._rxr_value(rxr, RXR_TILE_FIELD)
                 if target in members and tile not in excluded:
-                    links[str(rxr.resourcexid)] = {"relationship": str(rxr.resourcexid), "from": member,
-                                                   "to": target, "tile": tile}
+                    links[str(rxr.resourcexid)] = {
+                        "relationship": str(rxr.resourcexid), "from": member, "to": target, "tile": tile,
+                        "tileWillBeDeleted": self._link_empties_required_node(rxr, tile, members),
+                    }
         return links
+
+    def _link_empties_required_node(self, rxr, tile_id: str | None, members: set[str]) -> bool:
+        """True when dropping internal links leaves this link's required node empty.
+
+        _drop_internal_links then deletes the tile, so the preview says so.
+        """
+        node_id = self._rxr_value(rxr, RXR_NODE_FIELD)
+        if tile_id is None or node_id is None or not getattr(self.get_node(node_id), "isrequired", False):
+            return False
+        holder = next(iter(Tile.objects.filter(tileid=tile_id)), None)
+        refs = _resource_references(self._get_tile_data(holder).get(node_id)) if holder else []
+        return bool(refs) and all(str(ref.get("resourceId")) in members for ref in refs)
 
     def _drop_internal_links(self, base_resource: str, links: dict[str, dict]):
         """After the merge every internal link points base -> base; remove it (logged, so undo restores it)."""
         self._dropped_internal_links = []
         removed = set()
+        # The report records what happened (tileDeleted), not the preview's prediction.
+        links = {relid: {k: v for k, v in link.items() if k != "tileWillBeDeleted"}
+                 for relid, link in links.items()}
         for rxr in list(ResourceXResource.objects.filter(**{RXR_FROM_FIELD: base_resource})):
             relid = str(rxr.resourcexid)
             if relid not in links or relid in removed:

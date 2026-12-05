@@ -78,6 +78,11 @@ class ManagerLinkTests(unittest.TestCase):
             resourcexid=relid, resourceinstanceidfrom=source, resourceinstanceidto=target,
             tileid=tile, nodeid=None)
 
+    def relations_have_nodes(self, nodes):
+        # Node-backed links: the node's nodegroup is logged with each edit.
+        for relid, node in nodes.items():
+            self.h.relations[relid].nodeid = SimpleNamespace(pk=node, nodegroup_id=node + "-group")
+
     def merge_and_undo(self, expect):
         h = self.h
         before = h.snapshot()
@@ -138,6 +143,9 @@ class ManagerLinkTests(unittest.TestCase):
                    data={"refs": [{"resourceId": "peer", "resourceXresourceId": "rp"}]})
         self.relate("rx", "base", "source", tile="base-part")
         self.relate("rp", "base", "peer", tile="base-part-note")
+        self.relations_have_nodes({"rx": "part", "rp": "refs"})
+        # The preview predicts the tile deletion.
+        self.assertTrue(h.merge._internal_links(["base", "source"])["rx"]["tileWillBeDeleted"])
         def expect():
             self.assertNotIn("base-part", h.tiles)
             self.assertNotIn("base-part-note", h.tiles)
@@ -152,6 +160,8 @@ class ManagerLinkTests(unittest.TestCase):
         h.add_tile("base-part", "base", group="part", data={
             "part": [{"resourceId": "source", "resourceXresourceId": "rx"}], "note": "kept"})
         self.relate("rx", "base", "source", tile="base-part")
+        self.relations_have_nodes({"rx": "part"})
+        self.assertFalse(h.merge._internal_links(["base", "source"])["rx"]["tileWillBeDeleted"])
         def expect():
             self.assertEqual(h.tiles["base-part"].data, {"part": None, "note": "kept"})
             saves = [log for log in h.logs if log.edittype == "tile edit" and log.oldvalue[1] == "base-part"]
