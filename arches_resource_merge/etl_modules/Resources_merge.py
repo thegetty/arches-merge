@@ -1867,11 +1867,7 @@ class Resourcesmerge(BaseBulkEditor):
         resource = Resource.objects.get(pk=base_resource)
         graph = Graph.objects.get(graphid=resource.graph_id)
 
-        source_references_id = (
-            str(self.get_source_references_ids(graph.graphid)[0])
-            if self.get_source_references_ids(graph.graphid)
-            else None
-        )
+        source_references_id = self._source_reference_nodeid(graph.graphid)
 
         if not base_resource:
             raise MissingRequiredInputError(
@@ -2068,11 +2064,7 @@ class Resourcesmerge(BaseBulkEditor):
         resource = Resource.objects.get(pk=base_resource)
         graph = Graph.objects.get(graphid=resource.graph_id)
 
-        source_references_id = (
-            str(self.get_source_references_ids(graph.graphid)[0])
-            if self.get_source_references_ids(graph.graphid)
-            else "0"
-        )
+        source_references_id = self._source_reference_nodeid(graph.graphid)
 
         if not base_resource:
             raise MissingRequiredInputError(
@@ -3631,11 +3623,7 @@ class Resourcesmerge(BaseBulkEditor):
     def _get_tiles_info(self, merge_resources, base_resource, excluded_tile_ids):
         resource = Resource.objects.get(pk=base_resource)
         graph = Graph.objects.get(graphid=resource.graph_id)
-        source_references_id = (
-            str(self.get_source_references_ids(graph.graphid)[0])
-            if self.get_source_references_ids(graph.graphid)
-            else "0"
-        )
+        source_references_id = self._source_reference_nodeid(graph.graphid)
         node_group_ids: set[str] = set()
         tiles_per_nodegroup: dict[str, set[Tile]] = {}
         for merge_resource in merge_resources:
@@ -3856,6 +3844,14 @@ class Resourcesmerge(BaseBulkEditor):
             related_ids = [row[0] for row in rows if row[0]]
 
             return len(set(related_ids)), list(set(related_ids))
+
+    def _source_reference_nodeid(self, graphid) -> str | None:
+        """The graph's source-reference node id, or None when the graph has none.
+
+        None turns off source-reference counting; any other value is looked up as a node.
+        """
+        ids = self.get_source_references_ids(graphid)
+        return str(ids[0]) if ids else None
 
     @staticmethod
     def get_source_references_ids(graphid):
