@@ -640,6 +640,39 @@ class UriMergeTests(unittest.TestCase):
         self.merge.reverse_edit_log_entries("test-load")
         self.assertEqual(self.snapshot(), baseline)
 
+class FakeResourceQuery:
+    """Resource.objects.filter(...) for the reindex: yields resources lazily from iterator()."""
+    def __init__(self, resources):
+        self.resources = resources
+        self.chunk_sizes = []
+
+    def select_related(self, *fields):
+        return self
+
+    def prefetch_related(self, *lookups):
+        return self
+
+    def iterator(self, chunk_size):
+        self.chunk_sizes.append(chunk_size)
+        yield from self.resources
+
+
+class FakeEditLogs:
+    def __init__(self, logs):
+        self.logs = logs
+
+    def filter(self, transactionid, edittype=None):
+        return FakeLogRows(log for log in self.logs if edittype in (None, log.edittype))
+
+
+class FakeLogRows(list):
+    def values_list(self, field, flat=False):
+        return FakeLogRows(getattr(row, field) for row in self)
+
+    def distinct(self):
+        return FakeLogRows(dict.fromkeys(self))
+
+
 class IndexLifecycleTests(unittest.TestCase):
     def setUp(self):
         from datetime import datetime
@@ -655,21 +688,27 @@ class IndexLifecycleTests(unittest.TestCase):
         self.resources = {}
         self.deleter = Mock()
         self.deleter.delete_index.side_effect = lambda **kw: self.calls.append(("delete", kw["resourceinstanceid"]))
+        # The published graph lacks "hidden-node"; the full node table has it.
+        self.published_graph = {"nodes": [{"nodeid": "name-node", "datatype": "string"}]}
+        self.node_table = [("name-node", "string"), ("hidden-node", "string")]
+        self.published_fetches = []
         for rid in ("base", "peer", "source"):
-            resource = Mock(pk=rid)
-            resource.get_serialized_graph.return_value = {"nodes": [{"nodeid": "name-node", "datatype": "string"}]}
-            resource.get_documents_to_index.return_value = ({}, [{"_id": rid+"-current-term"}])
-            resource.load_tiles.side_effect = lambda rid=rid: self.calls.append(("tiles", rid))
-            resource.save_descriptors.side_effect = lambda rid=rid: self.calls.append(("descriptors", rid))
-            resource.index.side_effect = lambda rid=rid: self.calls.append(("index", rid))
-            self.resources[rid] = resource
+            self.resources[rid] = self.make_resource(rid)
         self.resource_model = Mock(return_value=self.deleter)
         self.resource_model.objects.get.side_effect = lambda **kw: self.resources[kw["pk"]]
-        self.resource_model.objects.filter.side_effect = lambda **kw: [self.resources[rid] for rid in sorted(kw["pk__in"]) if rid in self.resources]
+        self.resource_model.objects.filter.side_effect = lambda **kw: FakeResourceQuery(
+            [self.resources[rid] for rid in kw["pk__in"] if rid in self.resources])
+        self.bulk_requests = []
         self.ns.update(Resource=self.resource_model, connection=MagicMock(), transaction=MagicMock(),
                        logger=Mock(), datetime=datetime, RXR_TO_FIELD="resourceinstanceidto",
                        index_resources_by_transaction=Mock(), se=Mock(),
-                       RESOURCES_INDEX="resources", TERMS_INDEX="terms", log_event_details=Mock())
+                       RESOURCES_INDEX="resources", TERMS_INDEX="terms", log_event_details=Mock(),
+                       Node=SimpleNamespace(objects=SimpleNamespace(values_list=lambda *f: list(self.node_table))),
+                       models=SimpleNamespace(FunctionXGraph=SimpleNamespace(objects=MagicMock())),
+                       Prefetch=Mock(), settings=SimpleNamespace(ELASTICSEARCH_CUSTOM_INDEXES=[]),
+                       import_class_from_string=Mock(), INDEX_CHUNK_SIZE=250,
+                       es_bulk=Mock(side_effect=lambda es, actions: self.bulk_requests.append(list(actions))))
+        self.ns["se"].create_bulk_item.side_effect = lambda index, id, data: (index, id)
         self.atomic_depth = 0
         @contextmanager
         def atomic():
@@ -680,17 +719,32 @@ class IndexLifecycleTests(unittest.TestCase):
                 self.atomic_depth -= 1
         self.ns["transaction"].atomic.side_effect = atomic
         self.ns["se"].refresh.side_effect = lambda **kw: self.calls.append(("refresh", kw["index"]))
-        self.logs = [SimpleNamespace(resourceinstanceid="base", edittype="tile edit"),
-                     SimpleNamespace(resourceinstanceid="peer", edittype="tile edit"),
+        self.logs = [SimpleNamespace(resourceinstanceid="base", edittype="tile edit", oldvalue="base tile"),
+                     SimpleNamespace(resourceinstanceid="peer", edittype="tile edit", oldvalue="peer tile"),
                      SimpleNamespace(resourceinstanceid=None, edittype="delete", oldvalue="source snapshot")]
-        self.ns["EditLog"] = SimpleNamespace(objects=SimpleNamespace(filter=Mock(return_value=self.logs)))
+        self.ns["EditLog"] = SimpleNamespace(objects=FakeEditLogs(self.logs))
         self.merge._deserialize_models = Mock(return_value=[SimpleNamespace(pk="source")])
         self.merge.reverse_edit_log_entries = Mock(side_effect=lambda loadid: self.calls.append(("restore", loadid)) or 7)
+
+    def make_resource(self, rid, graph_id="person-graph"):
+        resource = Mock(pk=rid, graph_id=graph_id, prefetched_tiles=[])
+        # select_related gives every resource its own Graph instance.
+        resource.graph.get_published_graph.side_effect = lambda: (
+            self.published_fetches.append(graph_id) or SimpleNamespace(serialized_graph=self.published_graph))
+
+        def documents(rid=rid, **kwargs):
+            # Like core: a tile value whose node is missing from node_datatypes raises KeyError.
+            kwargs["node_datatypes"]["hidden-node"]
+            self.calls.append(("index", rid))
+            return {"resourceinstanceid": rid, "tiles": []}, [{"_id": rid+"-current-term", "_source": {}}]
+        resource.get_documents_to_index.side_effect = documents
+        resource.save_descriptors.side_effect = lambda rid=rid: self.calls.append(("descriptors", rid))
+        return resource
 
     def prepare_merge(self):
         self.resources.pop("source")
         self.merge._validate_incoming_references = Mock()
-        self.ns["models"] = SimpleNamespace(TileModel=SimpleNamespace(objects=Mock()))
+        self.ns["models"].TileModel = SimpleNamespace(objects=Mock())
         self.ns["models"].TileModel.objects.filter.return_value.values_list.return_value = []
         self.ns["Tile"] = SimpleNamespace(objects=SimpleNamespace(filter=lambda **kw: []))
         self.ns["ResourceXResource"] = SimpleNamespace(objects=SimpleNamespace(filter=lambda **kw: []))
@@ -723,7 +777,7 @@ class IndexLifecycleTests(unittest.TestCase):
         self.assertIn(("refresh", "resources,terms"), self.calls[:source_delete])
         self.assertEqual(self.calls[-1], ("refresh", "resources,terms"))
         self.assertEqual(self.event.status, "indexed")
-        self.resource_model.objects.filter.assert_called_once_with(pk__in={"base", "peer", "source"})
+        self.resource_model.objects.filter.assert_called_once_with(pk__in=["base", "peer", "source"])
 
     def test_merge_and_undo_refresh_geometry_inside_transaction_before_indexing(self):
         for undo in (False, True):
@@ -755,9 +809,12 @@ class IndexLifecycleTests(unittest.TestCase):
         self.assertEqual({rid for operation, rid in self.calls if operation == "index"}, {"base", "source", "peer"})
         self.assertEqual(self.calls[-1], ("refresh", "resources,terms"))
         for resource in self.resources.values():
-            resource.load_tiles.assert_called_once()
             resource.save_descriptors.assert_called_once()
-            resource.index.assert_called_once()
+            resource.get_documents_to_index.assert_called_once()
+            # No per-resource graph copy and no single-resource index path.
+            resource.load_tiles.assert_not_called()
+            resource.index.assert_not_called()
+            resource.get_serialized_graph.assert_not_called()
         self.merge._deserialize_models.assert_called_once_with("source snapshot")
 
     def test_rebuild_failure_does_not_delete_existing_documents_or_terms(self):
@@ -765,7 +822,7 @@ class IndexLifecycleTests(unittest.TestCase):
             with self.subTest(failing_resource=failing_resource):
                 self.setUp()
                 self.prepare_merge()
-                self.resources[failing_resource].index.side_effect = RuntimeError("index unavailable")
+                self.resources[failing_resource].get_documents_to_index.side_effect = RuntimeError("index unavailable")
                 result = self.merge.run_load_task("user", "test-load", "base", ["source"])
                 self.assertFalse(result["success"])
                 self.assertEqual(self.event.status, "unindexed")
@@ -784,7 +841,91 @@ class IndexLifecycleTests(unittest.TestCase):
             self.assertEqual(query["must_not"], [{"ids": {"values": [rid+"-current-term"]}}])
             self.resources[rid].get_documents_to_index.assert_called_once_with(
                 fetchTiles=False, datatype_factory=self.merge.datatype_factory,
-                node_datatypes={"name-node": "string"})
+                node_datatypes={"name-node": "string", "hidden-node": "string"})
+
+    def test_node_missing_from_published_graph_still_indexes(self):
+        # A tile value for a node the published graph lacks raised KeyError in Resource.index().
+        self.prepare_merge()
+        result = self.merge.run_load_task("user", "test-load", "base", ["source"])
+        self.assertTrue(result["success"])
+        self.assertEqual(self.event.status, "indexed")
+        for rid in ("base", "peer"):
+            self.resources[rid].index.assert_not_called()
+            self.assertEqual(self.resources[rid].get_documents_to_index.call_args.kwargs["node_datatypes"],
+                             {"name-node": "string", "hidden-node": "string"})
+
+    def test_one_published_graph_is_shared_per_graph_id(self):
+        self.resources["other"] = self.make_resource("other", graph_id="group-graph")
+        self.logs.append(SimpleNamespace(resourceinstanceid="other", edittype="tile edit", oldvalue=""))
+        self.merge._refresh_resource_indexes("test-load")
+        self.assertEqual(sorted(self.published_fetches), ["group-graph", "person-graph"])
+        graphs = [r.set_serialized_graph.call_args.args[0] for r in self.resources.values()]
+        self.assertTrue(all(graph is self.published_graph for graph in graphs))
+        for resource in self.resources.values():
+            resource.get_serialized_graph.assert_not_called()
+            self.assertIs(resource.tiles, resource.prefetched_tiles)
+
+    def test_resources_are_indexed_in_chunks_and_released_between_them(self):
+        import gc
+        import weakref
+        self.ns["INDEX_CHUNK_SIZE"] = 2
+        ids = [f"r{n}" for n in range(5)]
+        self.logs[:] = [SimpleNamespace(resourceinstanceid=rid, edittype="tile edit", oldvalue="") for rid in ids]
+        built, alive_at_chunk_start, queries = {}, [], []
+        test = self
+
+        class Built:
+            """A plain object, so only the code under test can keep it alive."""
+            def __init__(self, rid):
+                self.pk, self.graph_id, self.prefetched_tiles = rid, "person-graph", []
+                self.graph = SimpleNamespace(descriptor_function=[], get_published_graph=lambda: SimpleNamespace(
+                    serialized_graph=test.published_graph))
+            def set_node_datatypes(self, value): self.node_datatypes = value
+            def set_serialized_graph(self, value): self.serialized_graph = value
+            def save_descriptors(self): pass
+            def get_documents_to_index(self, **kw):
+                return {"resourceinstanceid": self.pk, "tiles": []}, [{"_id": self.pk+"-term", "_source": {}}]
+
+        class Query(FakeResourceQuery):
+            def iterator(self, chunk_size):
+                self.chunk_sizes.append(chunk_size)
+                for position, rid in enumerate(self.resources):
+                    if position == 1:
+                        # Only the resource the loop still holds may be alive: none from an
+                        # earlier chunk, and no instance cached by the queryset.
+                        gc.collect()
+                        alive_at_chunk_start.append(sorted(r for r, ref in built.items() if ref() is not None))
+                    resource = Built(rid)
+                    built[rid] = weakref.ref(resource)
+                    yield resource
+                    del resource
+
+        def filter(**kw):
+            queries.append(Query(kw["pk__in"]))
+            return queries[-1]
+        self.resource_model.objects.filter.side_effect = filter
+        current = self.merge._refresh_resource_indexes("test-load")
+        self.assertEqual([q.resources for q in queries], [["r0", "r1"], ["r2", "r3"], ["r4"]])
+        self.assertEqual([q.chunk_sizes for q in queries], [[2], [2], [2]])
+        self.assertEqual(alive_at_chunk_start, [["r0"], ["r2"]])
+        self.assertIsNone(current)
+        # Documents are sent in bulk requests bounded by the chunk size, every one of them sent.
+        sent = [item for request in self.bulk_requests for item in request]
+        self.assertEqual(sorted(i for idx, i in sent if idx == "resources"), ids)
+        self.assertTrue(all(len(request) <= 2 + 1 for request in self.bulk_requests))
+
+    def test_bulk_failure_leaves_merge_unindexed(self):
+        self.prepare_merge()
+        self.ns["es_bulk"].side_effect = RuntimeError("bulk item failed")
+        result = self.merge.run_load_task("user", "test-load", "base", ["source"])
+        self.assertFalse(result["success"])
+        self.assertEqual(self.event.status, "unindexed")
+        self.deleter.delete_index.assert_not_called()
+        self.ns["se"].delete.assert_not_called()
+
+    def test_edit_log_snapshots_are_read_only_for_resource_deletes(self):
+        self.merge._refresh_resource_indexes("test-load")
+        self.merge._deserialize_models.assert_called_once_with("source snapshot")
 
     def test_refused_undo_persists_error_after_rollback_without_relabeling_merge(self):
         message = "Cannot unload merge: a value changed after this merge; review later edits"
@@ -801,7 +942,7 @@ class IndexLifecycleTests(unittest.TestCase):
         self.assertEqual(self.atomic_depth, 0)
 
     def test_undo_index_failure_does_not_report_unloaded(self):
-        self.resources["peer"].index.side_effect = RuntimeError("index unavailable")
+        self.resources["peer"].get_documents_to_index.side_effect = RuntimeError("index unavailable")
         with self.assertRaisesRegex(RuntimeError, "index unavailable"):
             self.merge.reverse_load("test-load")
         cursor = self.ns["connection"].cursor.return_value.__enter__.return_value
@@ -826,7 +967,7 @@ class IndexLifecycleTests(unittest.TestCase):
         def fail_index():
             depths.append(self.atomic_depth)
             raise RuntimeError("index unavailable")
-        self.resources["peer"].index.side_effect = fail_index
+        self.resources["peer"].get_documents_to_index.side_effect = lambda **kw: fail_index()
         result = self.merge.run_load_task("user", "test-load", "base", ["source"])
         self.assertFalse(result["success"])
         self.assertEqual(depths, [0])
@@ -834,7 +975,7 @@ class IndexLifecycleTests(unittest.TestCase):
         self.assertTrue(self.event.complete)
 
     def test_empty_load_does_not_touch_any_index(self):
-        self.ns["EditLog"].objects.filter.return_value = []
+        self.logs.clear()
         self.merge._refresh_resource_indexes("empty-load")
         self.resource_model.assert_not_called()
         self.resource_model.objects.filter.assert_not_called()

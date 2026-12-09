@@ -24,12 +24,15 @@ from arches.app.models.tile import Tile
 from arches.app.utils.decorators import user_created_transaction_match
 from arches.app.search.search_engine_factory import SearchEngineInstance as se
 from arches.app.search.mappings import RESOURCES_INDEX, TERMS_INDEX
+from arches.app.utils import import_class_from_string
+from django.conf import settings
+from elasticsearch.helpers import bulk as es_bulk
 from django.contrib.auth.models import AbstractUser, AnonymousUser
 from django.apps import apps
 from django.core import serializers
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db import connection, transaction
-from django.db.models import Model
+from django.db.models import Model, Prefetch
 from arches.app.models import models
 from django.utils.decorators import method_decorator
 from django.utils.translation import gettext as _
@@ -61,6 +64,8 @@ details = {
 logger = logging.getLogger(__name__)
 
 ALLOWED_UNDO_DAYS = 7
+# Resources built per query and documents per bulk request in the post-merge reindex.
+INDEX_CHUNK_SIZE = 250
 
 if Version(arches_version) >= Version("8.0"):
     RXR_FROM_FIELD = "from_resource"
@@ -548,35 +553,108 @@ class Resourcesmerge(BaseBulkEditor):
                 (loadid,),
             )
 
-    def _refresh_resource_indexes(self, loadid: str):
-        changes = list(EditLog.objects.filter(transactionid=loadid))
+    def _changed_resource_ids(self, loadid: str) -> set[str]:
+        """Ids of every resource the load's edit log touched, without loading the logged snapshots."""
         resource_ids = {
-            str(change.resourceinstanceid)
-            for change in changes
-            if change.resourceinstanceid
+            str(resource_id)
+            for resource_id in EditLog.objects.filter(transactionid=loadid)
+            .values_list("resourceinstanceid", flat=True)
+            .distinct()
+            if resource_id
         }
         # Older resource-delete logs have no resourceinstanceid column value.
-        for change in changes:
-            if change.edittype == "delete":
-                resource_ids.update(
-                    str(resource.pk)
-                    for resource in self._deserialize_models(change.oldvalue)
+        for oldvalue in EditLog.objects.filter(
+            transactionid=loadid, edittype="delete"
+        ).values_list("oldvalue", flat=True):
+            resource_ids.update(
+                str(resource.pk) for resource in self._deserialize_models(oldvalue)
+            )
+        return resource_ids
+
+    def _index_resources(self, resource_ids) -> dict[str, list[str]]:
+        """Index resources in chunks, as Arches core's bulk indexer does; return their term ids.
+
+        Node types come from the full node table, so a tile value for a node that the published
+        graph lacks still indexes. Each graph's published serialized graph is read once and
+        shared by its resources; a Resource otherwise keeps a private copy of it (about 1.6 MB
+        for the Person graph). Resources are built one chunk at a time, and no instance or
+        document is kept once it has been queued, so memory stays flat however many resources
+        the merge touched.
+        """
+        node_datatypes = {
+            str(nodeid): datatype
+            for nodeid, datatype in Node.objects.values_list("nodeid", "datatype")
+        }
+        descriptors = models.FunctionXGraph.objects.filter(
+            function__functiontype="primarydescriptors"
+        ).select_related("function")
+        custom_indexes = [
+            import_class_from_string(index["module"])(index["name"])
+            for index in getattr(settings, "ELASTICSEARCH_CUSTOM_INDEXES", [])
+        ]
+        serialized_graphs = {}
+        current_terms = {}
+        queue = []
+
+        def flush():
+            if queue:
+                # Raises on any failed item, unlike se.bulk_index, which only logs a warning.
+                es_bulk(se.es, queue)
+                queue.clear()
+
+        ordered = sorted(resource_ids)
+        for start in range(0, len(ordered), INDEX_CHUNK_SIZE):
+            chunk = (
+                Resource.objects.filter(pk__in=ordered[start : start + INDEX_CHUNK_SIZE])
+                .select_related("graph")
+                .prefetch_related(
+                    Prefetch("tilemodel_set", to_attr="prefetched_tiles"),
+                    Prefetch(
+                        "graph__functionxgraph_set",
+                        queryset=descriptors,
+                        to_attr="descriptor_function",
+                    ),
                 )
+            )
+            for resource in chunk.iterator(chunk_size=INDEX_CHUNK_SIZE):
+                resource.tiles = resource.prefetched_tiles
+                resource.descriptor_function = resource.graph.descriptor_function
+                resource.set_node_datatypes(node_datatypes)
+                graph_id = str(resource.graph_id)
+                if graph_id not in serialized_graphs:
+                    published = resource.graph.get_published_graph()
+                    serialized_graphs[graph_id] = (
+                        published.serialized_graph if published else None
+                    )
+                resource.set_serialized_graph(serialized_graphs[graph_id])
+                resource.save_descriptors()
+                document, terms = resource.get_documents_to_index(
+                    fetchTiles=False,
+                    datatype_factory=self.datatype_factory,
+                    node_datatypes=node_datatypes,
+                )
+                queue.append(se.create_bulk_item(
+                    index=RESOURCES_INDEX, id=document["resourceinstanceid"], data=document
+                ))
+                queue.extend(
+                    se.create_bulk_item(index=TERMS_INDEX, id=term["_id"], data=term["_source"])
+                    for term in terms
+                )
+                current_terms[str(resource.pk)] = [term["_id"] for term in terms]
+                for es_index in custom_indexes:
+                    doc, doc_id = es_index.get_documents_to_index(resource, document["tiles"])
+                    es_index.index_document(document=doc, id=doc_id)
+                if len(queue) >= INDEX_CHUNK_SIZE:
+                    flush()
+            flush()
+        return current_terms
+
+    def _refresh_resource_indexes(self, loadid: str):
+        resource_ids = self._changed_resource_ids(loadid)
         if not resource_ids:
             return
 
-        current_terms = {}
-        for resource in Resource.objects.filter(pk__in=resource_ids):
-            resource.load_tiles()
-            resource.save_descriptors()
-            resource.index()
-            _, terms = resource.get_documents_to_index(
-                fetchTiles=False,
-                datatype_factory=self.datatype_factory,
-                node_datatypes={str(node["nodeid"]): node["datatype"]
-                                for node in resource.get_serialized_graph()["nodes"]},
-            )
-            current_terms[str(resource.pk)] = [term["_id"] for term in terms]
+        current_terms = self._index_resources(resource_ids)
         # Make transferred terms visible under their new owner before cleanup.
         se.refresh(index=f"{RESOURCES_INDEX},{TERMS_INDEX}")
         for resource_id, term_ids in current_terms.items():

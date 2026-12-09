@@ -96,6 +96,15 @@ class: Resourcesmerge
 Migration `0002` changes the component to
 `views/components/etl_modules/arches-resource-merge`.
 
+## Search Index After a Merge
+
+After the database merge commits, every resource in the load's edit log is
+reindexed in chunks of 250, the way Arches core's bulk indexer works: one shared
+published graph per graph, node types from the full node table, and bulk requests
+that fail the step on any rejected document. A merge that committed but could not
+be indexed ends `unindexed`, not `failed`; reindex those resources before relying
+on search.
+
 ## Optional Index for Large Databases
 
 Before changing anything, preview and execution look for tiles that reference the
