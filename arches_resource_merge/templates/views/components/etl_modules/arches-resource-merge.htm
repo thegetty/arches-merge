@@ -181,6 +181,41 @@
             >
                 {% blocktrans %}The following node(s) and tile(s) may be merged from the Merge Resource(s) to the Base Resource. To preserve the model structure some tiles may not be merged{% endblocktrans %}
             </p>
+            <!-- What the merge will not keep. Undo restores all of it. -->
+            <div class="merge-drop-warning"
+                 data-bind="visible: keptBaseValues().length || internalLinksDropped().length">
+                <div data-bind="if: keptBaseValues().length">
+                    <strong>
+                        &#9888;
+                        <span data-bind="text: keptBaseValues().length"></span>
+                        {% trans "value(s) will not be kept, because the base resource already has a different value in a card that allows one value:" %}
+                    </strong>
+                    <ul data-bind="foreach: keptBaseValues">
+                        <li>
+                            <strong data-bind="text: (card ? card + ' / ' : '') + (label || node)"></strong>
+                            {% trans "on" %} <span data-bind="text: $component.getResourceDisplay(sourceResource)"></span>:
+                            &ldquo;<span data-bind="text: droppedText"></span>&rdquo;
+                            &mdash; {% trans "the base value is kept:" %}
+                            &ldquo;<span data-bind="text: keptText"></span>&rdquo;
+                        </li>
+                    </ul>
+                </div>
+                <div data-bind="if: internalLinksDropped().length">
+                    <strong>
+                        &#9888;
+                        <span data-bind="text: internalLinksDropped().length"></span>
+                        {% trans "link(s) between the merged resources will be removed, because they would link the base resource to itself:" %}
+                    </strong>
+                    <ul data-bind="foreach: internalLinksDropped">
+                        <li>
+                            <span data-bind="text: $component.getResourceDisplay(from) + ' → ' + $component.getResourceDisplay(to)"></span>
+                            <!-- ko if: tileWillBeDeleted -->
+                            &mdash; {% trans "its node is required, so the whole tile holding it (with its child tiles and their links) will be deleted" %}
+                            <!-- /ko -->
+                        </li>
+                    </ul>
+                </div>
+            </div>
             <div data-bind="if: mergeableNodeGroups().length === 0">
                 <p class="pad-btm" style="margin-top: 6px">
                     {% blocktrans %}No mergeable node groups were found for the selected resources.{% endblocktrans %}
@@ -466,9 +501,7 @@
                             <div style="min-width: 80px;">
                                     <span class="merge-preview-status"
                                         data-bind="
-                                            text: tiledataStatus === 'added' ? 'Unique - add' :
-                                                tiledataStatus === 'merged' ? 'Redundant - ignore' :
-                                                tiledataStatus,
+                                            text: $component.formatTiledataStatus(tiledataStatus),
                                             css: 'merge-preview-status--' + ((tiledataStatus || '').toLowerCase())
                                         ">
                                     </span>
@@ -890,6 +923,25 @@
   border-color: #f5504a;
   background: #f8d7da;
   color: #721c24;
+}
+
+.merge-preview-status--kept_base{
+  border-color: #f5c26b;
+  background: #fff4dc;
+  color: #8a5300;
+}
+
+.merge-drop-warning{
+  margin: 6px 0 14px;
+  padding: 10px 14px;
+  border: 1px solid #f5c26b;
+  border-radius: 4px;
+  background: #fff8e6;
+  color: #5c3b00;
+}
+.merge-drop-warning ul{
+  margin: 6px 0 4px 18px;
+  padding: 0;
 }
 
 .merge-preview-status--unknown{

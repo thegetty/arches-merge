@@ -157,6 +157,39 @@ For production deployments, use the host project's production build command.
 7. Use the task history undo action if a reversible merge needs to be rolled
    back.
 
+## Single-Value Cards
+
+For cards that allow one value (cardinality 1), including child cards such as a
+timespan:
+
+- A blank base value is filled from the merge resource.
+- When both values are nonblank and differ, the base value is kept. A language
+  the base lacks is still filled. No node is treated differently because of its
+  name: a label follows the same rules as any other single value.
+- Each kept base value and the dropped source value is listed in preview
+  (`kept_base_values`). The load's change summary (`keptBaseValues`) records
+  the node and tile ids, without the values. Native undo restores the dropped
+  source tile exactly.
+- The merge is still refused for conflicts in resource-instance and multi-value
+  nodes, conflicts between merge resources over a value the base left blank,
+  pending provisional edits, and ambiguous parent context. This is decided per
+  part of the value: if the base has an English description but no French one,
+  two merge resources with different French descriptions are refused, whatever
+  their order.
+
+## Links Between Merged Resources
+
+A relationship between two resources of the same merge (for example a duplicate
+place recorded as "part of" its base) would point the base at itself after the
+merge. Such links are found before any change and removed after the merge, from
+both the tile value and the relationship row. They are listed in preview
+(`internal_links_dropped`) and in the load's change summary (`droppedInternalLinks`).
+Native undo restores them exactly.
+
+Links made in the Related Resources manager have no tile and no node. A link from
+another resource to a merge resource is re-pointed to the base, and a link from a
+merge resource to another resource is moved to the base. Undo restores both.
+
 ## URI Merging
 
 Equivalent URI tiles collapse into one entry when they use the same URL node,

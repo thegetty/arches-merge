@@ -28,7 +28,8 @@ def load_merge_methods():
             body.append(item)
     module = ast.parse("from __future__ import annotations\nimport json")
     module.body.extend(body)
-    namespace = {"RXR_FROM_FIELD": "resourceinstanceidfrom", "RXR_TILE_FIELD": "tileid",
+    namespace = {"RXR_FROM_FIELD": "resourceinstanceidfrom", "RXR_TO_FIELD": "resourceinstanceidto",
+                 "RXR_TILE_FIELD": "tileid", "RXR_NODE_FIELD": "nodeid",
                  "DjangoJSONEncoder": json.JSONEncoder, "datetime": datetime, "transaction": MagicMock()}
     exec(compile(ast.fix_missing_locations(module), str(path), "exec"), namespace)
     return namespace
@@ -349,7 +350,9 @@ class UriMergeTests(unittest.TestCase):
         result = []
         for key in self.tiles:
             tile = self.get_tile(pk=key)
-            if all(getattr(tile, name) == value for name, value in kwargs.items()):
+            fields = {"parenttile_id": tile.parenttile.tileid if tile.parenttile else None}
+            if all((fields[name] if name in fields else getattr(tile, name)) == value
+                   for name, value in kwargs.items()):
                 result.append(tile)
         return Query(result)
 

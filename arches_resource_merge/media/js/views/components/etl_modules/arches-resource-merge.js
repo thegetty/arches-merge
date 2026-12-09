@@ -243,6 +243,10 @@ export const ViewModel = function (params) {
     this.showPreviewWrite = ko.observable(false);
     this.showPreviewTableWrite = ko.observable(false);
     this.message = ko.observable();
+    // What the merge will drop: single-value conflicts that keep the base value,
+    // and links between the merged resources.
+    this.keptBaseValues = ko.observableArray([]);
+    this.internalLinksDropped = ko.observableArray([]);
     this.dictCounts = ko.observable({}); // raw dict from backend
     this.dictCountsTable = ko.observableArray([]); // normalized rows for rendering
     this.dictCountsKeys = ko.observableArray([]); // column headers (dynamic)
@@ -498,6 +502,7 @@ export const ViewModel = function (params) {
     self.formatTiledataStatus = function (status) {
         if (status === "added") return "Unique - add";
         if (status === "merged") return "Redundant - ignore";
+        if (status === "kept_base") return "Conflict – base kept";
 
         return status || "";
     };
@@ -1203,6 +1208,8 @@ export const ViewModel = function (params) {
                 //console.log("Received user_name from backend:", data.result.user_name);
                 this.mergeableNodeGroups([]);
                 self.flagMessage(false);
+                self.keptBaseValues(data.result.kept_base_values || []);
+                self.internalLinksDropped(data.result.internal_links_dropped || []);
                 if (data.result.info == "Yes") {
                     self.showPreviewWrite(true);
                     self.showResults(true);
@@ -1260,6 +1267,8 @@ export const ViewModel = function (params) {
                     const normalized = normalizeDictCounts(dc);
                     self.dictCountsKeys(normalized.keys);
                     self.dictCountsTable(normalized.rows);
+                    self.keptBaseValues(data.result.kept_base_values || []);
+                    self.internalLinksDropped(data.result.internal_links_dropped || []);
 
                     // commit snapshot so button disables again
                     self.lastExcludedSnapshot(self.getExcludedSnapshot());
@@ -1267,7 +1276,7 @@ export const ViewModel = function (params) {
                     self.alert(
                         new JsonErrorAlertViewModel(
                             "ep-alert-red",
-                            data.data.info_message || "Recalculation failed",
+                            data.result?.info_message || "Recalculation failed",
                             null,
                             function () {},
                         ),
