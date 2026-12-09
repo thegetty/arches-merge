@@ -2264,11 +2264,11 @@ class Resourcesmerge(BaseBulkEditor):
                             num, _ = self._count_source_references_tile(
                                 str(tile.tileid)
                             )
-                            dict_counts[card_name][str(merge_resource) + "_exluded"] = (
+                            dict_counts[card_name][str(merge_resource) + "_excluded"] = (
                                 num
                             )
                         else:
-                            dict_counts[card_name][str(merge_resource) + "_exluded"] = 1
+                            dict_counts[card_name][str(merge_resource) + "_excluded"] = 1
 
                 elif (
                     (card_name in dict_counts)
@@ -2300,14 +2300,14 @@ class Resourcesmerge(BaseBulkEditor):
                         dict_counts[card_name][str(merge_resource) + "_merged"] = 1
                 elif (
                     card_name in dict_counts
-                    and str(merge_resource) + "_exluded"
+                    and str(merge_resource) + "_excluded"
                     not in dict_counts[card_name].keys()
                 ) and (str(tile.tileid) in excluded_tile_ids):
                     if node_group_id == source_references_id:
                         num, _ = self._count_source_references_tile(str(tile.tileid))
-                        dict_counts[card_name][str(merge_resource) + "_exluded"] = num
+                        dict_counts[card_name][str(merge_resource) + "_excluded"] = num
                     else:
-                        dict_counts[card_name][str(merge_resource) + "_exluded"] = 1
+                        dict_counts[card_name][str(merge_resource) + "_excluded"] = 1
                 else:
                     if str(tile.tileid) in added:
                         if node_group_id == source_references_id:
@@ -2332,11 +2332,11 @@ class Resourcesmerge(BaseBulkEditor):
                                 str(tile.tileid)
                             )
                             dict_counts[card_name][
-                                str(merge_resource) + "_exluded"
+                                str(merge_resource) + "_excluded"
                             ] += num
                         else:
                             dict_counts[card_name][
-                                str(merge_resource) + "_exluded"
+                                str(merge_resource) + "_excluded"
                             ] += 1
 
         expected_keys = [f"{base_resource}_pre"]

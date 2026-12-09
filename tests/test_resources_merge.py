@@ -914,6 +914,15 @@ class IndexLifecycleTests(unittest.TestCase):
         self.assertEqual(sorted(i for idx, i in sent if idx == "resources"), ids)
         self.assertTrue(all(len(request) <= 2 + 1 for request in self.bulk_requests))
 
+    def test_posted_exclusions_reach_the_merge_as_a_list(self):
+        # The Celery task forwards the POSTed JSON string unchanged.
+        self.prepare_merge()
+        self.merge._validate_single_cards = Mock()
+        result = self.merge.run_load_task("user", "test-load", "base", ["source"], '["parent", "child"]')
+        self.assertTrue(result["success"])
+        self.merge._validate_single_cards.assert_called_once_with([], ["source"], ["parent", "child"])
+        self.assertEqual(self.merge._process_merge_resource.call_args.args[3], ["parent", "child"])
+
     def test_bulk_failure_leaves_merge_unindexed(self):
         self.prepare_merge()
         self.ns["es_bulk"].side_effect = RuntimeError("bulk item failed")
