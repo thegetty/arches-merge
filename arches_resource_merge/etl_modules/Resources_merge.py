@@ -104,6 +104,15 @@ def _list_values(value: Any) -> list[Any]:
     return value if isinstance(value, list) else [value]
 
 
+def _frozen(value: Any) -> Any:
+    """Hashable form of tile data that is equal exactly when the data is (1 == 1.0 == True)."""
+    if isinstance(value, dict):
+        return frozenset((key, _frozen(item)) for key, item in value.items())
+    if isinstance(value, list):
+        return tuple(_frozen(item) for item in value)
+    return value
+
+
 def _resource_references(value: Any) -> list[dict]:
     return [
         item for item in _list_values(value)
@@ -819,6 +828,22 @@ class Resourcesmerge(BaseBulkEditor):
 
     def _get_tile_data(self, tile: Tile) -> dict[str, Any]:
         return tile.data or {}
+
+    def _share_graph(self, tiles) -> list[Tile]:
+        """The tiles as a list, sharing one serialized graph per graph.
+
+        Each Tile parses its own copy of the published graph (about 1.6 MB for Person).
+        A queryset builds every Tile before yielding the first, so it is iterated and
+        each copy is swapped for the shared one as soon as its tile is built.
+        """
+        shared = self.__dict__.setdefault("_shared_graphs", {})
+        result = []
+        for tile in tiles.iterator() if hasattr(tiles, "iterator") else tiles:
+            graph = getattr(tile, "serialized_graph", None)
+            if graph:
+                tile.serialized_graph = shared.setdefault(str(graph.get("graphid")), graph)
+            result.append(tile)
+        return result
 
     @staticmethod
     def _rxr_value(rxr, field: str) -> str | None:
@@ -1875,7 +1900,7 @@ class Resourcesmerge(BaseBulkEditor):
             )
 
         base_resource_graph = Resource.objects.get(pk=base_resource).graph
-        base_resource_tiles = list(Tile.objects.filter(resourceinstance=base_resource))
+        base_resource_tiles = self._share_graph(Tile.objects.filter(resourceinstance=base_resource))
 
         if not base_resource_tiles:
             return {
@@ -1916,7 +1941,7 @@ class Resourcesmerge(BaseBulkEditor):
                         "info_message": f"The resources with IDs {merge_resource} and {base_resource} are from different graphs",
                     },
                 }
-            merge_resource_tiles = list(
+            merge_resource_tiles = self._share_graph(
                 Tile.objects.filter(resourceinstance=merge_resource)
             )
             if not merge_resource_tiles:
@@ -2071,7 +2096,7 @@ class Resourcesmerge(BaseBulkEditor):
                 _("The 'resourceBase' parameter is required.")
             )
 
-        base_resource_tiles = list(Tile.objects.filter(resourceinstance=base_resource))
+        base_resource_tiles = self._share_graph(Tile.objects.filter(resourceinstance=base_resource))
 
         if not base_resource_tiles:
             return {
@@ -2142,7 +2167,7 @@ class Resourcesmerge(BaseBulkEditor):
     ):
 
         self._uri_tile_replacements = {}
-        base_resource_tiles = list(Tile.objects.filter(resourceinstance=base_resource))
+        base_resource_tiles = self._share_graph(Tile.objects.filter(resourceinstance=base_resource))
         dict_counts = {}
         if excluded_tile_ids is None:
             excluded_tile_ids = []
@@ -2180,7 +2205,7 @@ class Resourcesmerge(BaseBulkEditor):
         merged_reference_tileid = []
 
         for merge_resource in merge_resources:
-            merge_resource_tiles = list(
+            merge_resource_tiles = self._share_graph(
                 Tile.objects.filter(resourceinstance=merge_resource)
             )
 
@@ -3106,6 +3131,8 @@ class Resourcesmerge(BaseBulkEditor):
         self._kept_base_values = []
         # Simulate parent mappings and combined data before any source is written.
         contexts = {}
+        # Candidates of each context by data, so finding equal tiles is a lookup, not a scan.
+        by_data = {}
         parents = {}
         excluded = set(map(str, excluded))
         for tile in self._order_tiles_parent_first(list(base_tiles)):
@@ -3113,10 +3140,19 @@ class Resourcesmerge(BaseBulkEditor):
             key = (str(tile.nodegroup.nodegroupid), parent_id)
             retained = copy(tile)
             contexts.setdefault(key, []).append(retained)
+            by_data.setdefault(key, {}).setdefault(
+                _frozen(self._get_tile_data(retained)), []
+            ).append(retained)
             parents[str(tile.tileid)] = retained
         for owner in sources:
+            # Plain rows: the check reads model fields only, and a Tile parses its own
+            # copy of the published graph (about 1.6 MB) that this loop would keep.
             tiles = self._order_tiles_parent_first(
-                list(Tile.objects.filter(resourceinstance=owner))
+                list(
+                    models.TileModel.objects.filter(
+                        resourceinstance=owner
+                    ).select_related("nodegroup")
+                )
             )
             singleton_ancestors = set()
             for tile in tiles:
@@ -3160,9 +3196,11 @@ class Resourcesmerge(BaseBulkEditor):
                         retained.parenttile = parent
                         candidates.append(retained)
                 else:
+                    data_key = _frozen(self._get_tile_data(tile))
+                    same_data = by_data.setdefault(key, {}).setdefault(data_key, [])
                     matches = [
                         old
-                        for old in candidates
+                        for old in same_data
                         if not old.provisionaledits
                         and not tile.provisionaledits
                         and self._get_tile_data(old) == self._get_tile_data(tile)
@@ -3212,6 +3250,7 @@ class Resourcesmerge(BaseBulkEditor):
                         retained = copy(tile)
                         retained.parenttile = parent
                         candidates.append(retained)
+                        same_data.append(retained)
                 parents[str(tile.tileid)] = retained
         # The simulation's records are discarded; preview and write record their own.
         self._kept_base_values = []
@@ -3495,7 +3534,7 @@ class Resourcesmerge(BaseBulkEditor):
             excluded_tile_ids = []
 
         merge_resource_tiles = self._order_tiles_parent_first(
-            list(Tile.objects.filter(resourceinstance=resource))
+            self._share_graph(Tile.objects.filter(resourceinstance=resource))
         )
         added_tile = []
         removed_tile = []
@@ -3552,7 +3591,7 @@ class Resourcesmerge(BaseBulkEditor):
         if excluded_tile_ids is None:
             excluded_tile_ids = []
         merge_resource_tiles = self._order_tiles_parent_first(
-            list(Tile.objects.filter(resourceinstance=resource))
+            self._share_graph(Tile.objects.filter(resourceinstance=resource))
         )
         for merge_resource_tile in merge_resource_tiles:
             if str(merge_resource_tile.tileid) in excluded_tile_ids:
@@ -3563,9 +3602,9 @@ class Resourcesmerge(BaseBulkEditor):
             if self._get_uri_node_ids(merge_resource_tile) or (
                 str(merge_resource_tile.nodegroup.cardinality) == "1"
             ):
-                for retained in Tile.objects.filter(
+                for retained in self._share_graph(Tile.objects.filter(
                     tileid=merge_resource_tile.tileid, resourceinstance=base_resource
-                ):
+                )):
                     base_tiles.append(retained)
 
     @staticmethod
@@ -3627,7 +3666,7 @@ class Resourcesmerge(BaseBulkEditor):
         node_group_ids: set[str] = set()
         tiles_per_nodegroup: dict[str, set[Tile]] = {}
         for merge_resource in merge_resources:
-            merge_resource_tiles = list(
+            merge_resource_tiles = self._share_graph(
                 Tile.objects.filter(resourceinstance=merge_resource)
             )
             for merge_tile in merge_resource_tiles:
@@ -4067,7 +4106,7 @@ class Resourcesmerge(BaseBulkEditor):
                     loadid,
                     f"|Merge Resources started for {base_resource} with {', '.join(merge_resources)}",
                 )
-                base_resource_tiles = list(
+                base_resource_tiles = self._share_graph(
                     Tile.objects.filter(resourceinstance=base_resource)
                 )
 
@@ -4197,7 +4236,7 @@ class Resourcesmerge(BaseBulkEditor):
                         )
                         self._resource_x_resource_save(rxr)
 
-                    result = list(Tile.objects.filter(resourceinstance=merge_resource))
+                    result = self._share_graph(Tile.objects.filter(resourceinstance=merge_resource))
 
                     for tile in result:
                         tile.data = {}
@@ -4216,7 +4255,7 @@ class Resourcesmerge(BaseBulkEditor):
                     _ = GeoJSONGeometry.objects.filter(
                         resourceinstance=merge_resource
                     ).delete()
-                    tiles = Tile.objects.filter(resourceinstance=merge_resource)
+                    tiles = self._share_graph(Tile.objects.filter(resourceinstance=merge_resource))
 
                     self.get_tiles_value()
                     for tile in tiles:

@@ -39,6 +39,9 @@ class Query(list):
     def exists(self):
         return bool(self)
 
+    def select_related(self, *fields):
+        return self
+
 
 # Arches 7.6 datatypes whose collects_multiple_values() returns True.
 LIST_DATATYPES = {"concept-list", "domain-value-list", "file-list", "resource-instance-list"}
@@ -294,6 +297,43 @@ class ResourcesMergeTests(unittest.TestCase):
                 self.assertEqual(base.data["type"], [ref])
 
 
+class SharedGraphTests(unittest.TestCase):
+    def test_tiles_kept_together_share_one_graph_per_graph_id(self):
+        ns = load_merge_methods()
+        merge = ns["Resourcesmerge"].__new__(ns["Resourcesmerge"])
+        person = [SimpleNamespace(serialized_graph={"graphid": "person", "nodes": [1]}) for _ in range(3)]
+        group = SimpleNamespace(serialized_graph={"graphid": "group", "nodes": [2]})
+        missing = SimpleNamespace(serialized_graph=None)
+        tiles = merge._share_graph([*person, group, missing])
+        self.assertEqual(tiles, [*person, group, missing])
+        self.assertTrue(all(t.serialized_graph is person[0].serialized_graph for t in person))
+        self.assertEqual(group.serialized_graph, {"graphid": "group", "nodes": [2]})
+        self.assertIsNone(missing.serialized_graph)
+        # Later calls in the same merge reuse the graph already kept.
+        later = merge._share_graph([SimpleNamespace(serialized_graph={"graphid": "person", "nodes": [1]})])
+        self.assertIs(later[0].serialized_graph, person[0].serialized_graph)
+
+    def test_query_tiles_share_the_graph_as_each_is_built(self):
+        # A queryset builds every Tile before its first; each copy must go before the next is built.
+        ns = load_merge_methods()
+        merge = ns["Resourcesmerge"].__new__(ns["Resourcesmerge"])
+        built = []
+
+        class Rows:
+            def __iter__(self):
+                raise AssertionError("iterating the queryset builds every Tile first")
+
+            def iterator(self):
+                for i in range(3):
+                    if built:
+                        assert built[-1].serialized_graph is built[0].serialized_graph
+                    built.append(SimpleNamespace(serialized_graph={"graphid": "group", "nodes": [i]}))
+                    yield built[-1]
+
+        self.assertEqual(merge._share_graph(Rows()), built)
+        self.assertEqual(len({id(t.serialized_graph) for t in built}), 1)
+
+
 class UriMergeTests(unittest.TestCase):
     """Production merge/reverse methods with an in-memory ORM boundary."""
     uri = "https://example.org/shared"
@@ -317,6 +357,7 @@ class UriMergeTests(unittest.TestCase):
             "url" if key == "uri" else "concept-list" if key == "types" else
             "resource-instance-list" if key in ("refs", "location", "reference") else "string"))
         self.ns["Tile"] = SimpleNamespace(objects=SimpleNamespace(filter=self.filter_tiles, get=self.get_tile))
+        self.ns["models"] = SimpleNamespace(TileModel=SimpleNamespace(objects=SimpleNamespace(filter=self.filter_tiles)))
         self.ns["ResourceXResource"] = SimpleNamespace(objects=SimpleNamespace(filter=self.filter_relations))
         self.merge._tile_save = lambda tile: self.save("tile", tile.tileid, tile)
         self.merge._tile_delete = self.delete_tile
@@ -746,6 +787,7 @@ class IndexLifecycleTests(unittest.TestCase):
         self.merge._validate_incoming_references = Mock()
         self.ns["models"].TileModel = SimpleNamespace(objects=Mock())
         self.ns["models"].TileModel.objects.filter.return_value.values_list.return_value = []
+        self.ns["models"].TileModel.objects.filter.return_value.select_related.return_value = []
         self.ns["Tile"] = SimpleNamespace(objects=SimpleNamespace(filter=lambda **kw: []))
         self.ns["ResourceXResource"] = SimpleNamespace(objects=SimpleNamespace(filter=lambda **kw: []))
         self.ns["GeoJSONGeometry"] = Mock()

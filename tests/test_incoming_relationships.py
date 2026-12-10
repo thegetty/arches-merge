@@ -11,6 +11,9 @@ class TileRows(list):
     def iterator(self, **kwargs):
         return iter(self)
 
+    def select_related(self, *fields):
+        return self
+
     def union(self, other):
         return TileRows({tile.tileid: tile for tile in [*self, *other]}.values())
 
