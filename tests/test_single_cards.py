@@ -259,6 +259,55 @@ class SingleCardTests(unittest.TestCase):
         self.assertEqual(result['data']['info'],'No')
         self.assertIn('Conflicting nonblank',result['data']['info_message'])
 
+    def test_recalculate_works_on_a_graph_without_source_reference_node(self):
+        # Issue #24: the fallback was the string "0", which was then looked up as a nodegroup.
+        self.add_tile('source-tile','source',group='single',data={'text':'Duplicate description'})
+        self.ns['Resource']=SimpleNamespace(objects=SimpleNamespace(get=lambda **kw: SimpleNamespace(graph_id='graph')))
+        self.ns['Graph']=SimpleNamespace(objects=SimpleNamespace(get=lambda **kw: SimpleNamespace(graphid='graph')))
+        self.add_tile('base-tile','base',group='other',data={'text':'Base'})
+        self.merge.get_source_references_ids=lambda graphid: []
+        self.merge.get_name_card=lambda tile: ('Description', tile.nodegroup.nodegroupid)
+        def card_name(nodegroupid):
+            if nodegroupid in (None, '0'):
+                raise ValueError(f'"{nodegroupid}" is not a valid UUID')
+            return 'Description'
+        self.merge.get_card_name_by_nodegroupid=card_name
+        self.merge._get_card_label=lambda nodegroupid: 'Statement'
+        self.merge._get_widget_label=lambda node, nod: 'Description'
+        self.assertIsNone(self.merge._source_reference_nodeid('graph'))
+        request=SimpleNamespace(POST={'resourceBase':'base','mergeResources':'source'})
+        result=self.merge.recalculate_dict(request)
+        self.assertEqual(result['data']['info'],'Yes')
+        self.merge.get_source_references_ids=lambda graphid: ['ref-node']
+        self.assertEqual(self.merge._source_reference_nodeid('graph'),'ref-node')
+
+    def test_excluding_a_parent_with_its_children_leaves_them_out_and_undo_restores(self):
+        # Issue #25: the UI excludes a tile together with its descendants.
+        self.add_tile('base-tile','base',group='other',data={'text':'Base'})
+        parent=self.add_tile('parent','source',group='root',data={'text':'Parent'})
+        self.add_tile('child','source',group='child',parent=parent,data={'text':'Child'})
+        self.add_tile('kept','source',group='kept',data={'text':'Kept'})
+        excluded=['parent','child']
+        before=self.snapshot()
+        base_tiles=self.filter_tiles(resourceinstance='base')
+        self.merge._validate_single_cards(base_tiles,['source'],excluded)
+        added=self.preview('source',excluded=excluded)
+        self.assertEqual(self.snapshot(),before)
+        self.assertNotIn('parent',added)
+        self.assertNotIn('child',added)
+        self.assertIn('kept',added)
+        self.merge._uri_tile_replacements={}
+        self.merge._process_merge_resource('source','base',base_tiles,excluded)
+        self.cleanup('source')
+        self.assertEqual(self.tiles['kept'].resourceinstance,'base')
+        self.assertNotIn('parent',self.tiles)
+        self.assertNotIn('child',self.tiles)
+        self.merge.reverse_edit_log_entries('test-load')
+        self.assertEqual(self.snapshot(),before)
+        # Excluding the parent alone would orphan an included child: refused before any write.
+        with self.assertRaisesRegex(ValueError,'excluded parent'):
+            self.merge._validate_single_cards(base_tiles,['source'],['parent'])
+
     def test_multi_value_datatype_unions_instead_of_conflicting(self):
         # domain-value-list is detected through collects_multiple_values().
         base=self.add_tile('base-tile','base',group='single',data={'domains':['a']})

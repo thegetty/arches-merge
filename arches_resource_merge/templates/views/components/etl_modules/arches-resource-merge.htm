@@ -385,7 +385,7 @@
                                 data-bind="text: nodegroupId"></div>
                             </div>
 
-                            <!--<button
+                            <button
                             class="btn btn-xs"
                             style="border-radius:4px;"
                             data-bind="
@@ -393,7 +393,7 @@
                                 css: $component.isNodegroupExcluded(nodegroupId) ? 'btn-danger' : 'btn-default',
                                 text: $component.isNodegroupExcluded(nodegroupId) ? 'Excluded' : 'Exclude'
                                 ">
-                            </button> -->
+                            </button>
                         </div>
                         </td>
                         <!-- /ko -->
@@ -449,7 +449,7 @@
                             </div>
 
                             <!-- Exclude Button -->
-                            <!--<button
+                            <button
                                 class="btn btn-xs"
                                 style="border-radius:4px;"
                                 data-bind="
@@ -457,7 +457,7 @@
                                     css: $component.isTileExcluded(tileId) ? 'btn-danger' : 'btn-default',
                                     text: $component.isTileExcluded(tileId) ? 'Excluded' : 'Exclude'
                                 ">
-                            </button> -->
+                            </button>
 
                         </div>
                         </td>
@@ -544,7 +544,6 @@
             <div data-bind="if: dictCountsTable().length" style="margin-top: 18px;">
                 
                 <!-- Button wrapper -->
-                 <!--
                 <div style="display: flex; justify-content: flex-end; margin-bottom: 8px;">
                     <button
                         class="btn btn-warning"
@@ -564,7 +563,6 @@
                         ">
                     </button>
                 </div>
-                -->
                 <div class="merge-dict-table-wrap">
                     <table class="table table-bordered merge-preview-table dict-table" style="margin-top: 10px;">
                         <thead>
@@ -578,12 +576,12 @@
 
                                 <!-- ko foreach: dictHeaderGroups -->
 
-                                    <!-- ko if: $index() === 0 || $data.top !== $parent.dictHeaderGroups()[$index()-1].top -->
+                                    <!-- ko if: span -->
 
                                     <th data-bind="
                                         text: top,
                                         attr: {
-                                            colspan: $parent.dictHeaderGroups().filter(x => x.top === top).length
+                                            colspan: span
                                         }">
                                     </th>
 
@@ -637,7 +635,7 @@
     >
         <button
             style="margin-right: 8px"
-            data-bind="click: write, visible: showPreviewWrite"
+            data-bind="click: write, visible: showPreviewWrite, enable: !exclusionsDirty() && !isRecalculating()"
             class="btn btn-success"
         >
             <span data-bind="text: $root.translations.start"></span>
@@ -1568,12 +1566,12 @@
                         <!-- ko foreach: finalDictHeaderGroups -->
 
                             <!-- show only first time -->
-                            <!-- ko if: $index() === 0 || $data.top !== $parent.finalDictHeaderGroups()[$index()-1].top -->
+                            <!-- ko if: span -->
 
                             <th data-bind="
                                 text: top,
                                 attr: {
-                                    colspan: $parent.finalDictHeaderGroups().filter(x => x.top === top).length
+                                    colspan: span
                                 }">
                             </th>
 

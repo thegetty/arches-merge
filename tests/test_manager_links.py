@@ -56,7 +56,14 @@ class ManagerLinkTests(unittest.TestCase):
             models=SimpleNamespace(TileModel=SimpleNamespace(objects=Mock())),
         )
         ns["ResourceXResource"].objects.get = lambda pk: copy.deepcopy(h.relations[pk])
-        ns["models"].TileModel.objects.filter.return_value.values_list.return_value = []
+        rows = ns["models"].TileModel.objects.filter.return_value
+        rows.values_list.return_value = []
+        # The single-card check reads source tiles as plain rows; id lookups stay empty.
+        class Rows(fixtures.Query):
+            def values_list(self, *fields, **kwargs):
+                return []
+        ns["models"].TileModel.objects.filter.side_effect = (
+            lambda **kw: Rows(h.filter_tiles(**kw)) if "resourceinstance" in kw else rows)
         self.event = SimpleNamespace(status="running", load_details={}, save=Mock(),
                                      refresh_from_db=Mock())
         ns["LoadEvent"] = SimpleNamespace(objects=SimpleNamespace(get=lambda **kw: self.event))

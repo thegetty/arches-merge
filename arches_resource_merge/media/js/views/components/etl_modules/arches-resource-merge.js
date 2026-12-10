@@ -5,6 +5,23 @@ import JsonErrorAlertViewModel from "viewmodels/alert-json";
 import uuid from "uuid";
 import $ from "jquery";
 
+// The first header row spans each run of adjacent columns that share a group
+// label; later columns of the run get span 0 and draw no cell.
+const withHeaderSpans = (groups) =>
+    groups.map((group, index) => {
+        if (index > 0 && groups[index - 1].top === group.top) {
+            return { ...group, span: 0 };
+        }
+        let span = 1;
+        while (
+            index + span < groups.length &&
+            groups[index + span].top === group.top
+        ) {
+            span += 1;
+        }
+        return { ...group, span };
+    });
+
 export const ViewModel = function (params) {
     const self = this;
 
@@ -277,7 +294,7 @@ export const ViewModel = function (params) {
         const keys = Array.from(keySet).sort((a, b) => {
             const parseKey = (key) => {
                 const match = key.match(
-                    /^(.*)_(pre|added|deleted|excluded|post|post_merge)$/,
+                    /^(.*)_(pre|added|merged|deleted|excluded|post|post_merge)$/,
                 );
 
                 if (!match) {
@@ -294,6 +311,7 @@ export const ViewModel = function (params) {
                 const orderMap = {
                     pre: 0,
                     added: 1,
+                    merged: 2,
                     deleted: 2,
                     excluded: 3,
                     post: 4,
@@ -662,7 +680,7 @@ export const ViewModel = function (params) {
 
                     excluded: {
                         top: "Merge",
-                        bottom: "Ignore",
+                        bottom: "Excluded",
                     },
 
                     merged: {
@@ -1152,50 +1170,59 @@ export const ViewModel = function (params) {
     this.dictHeaderGroups = ko.pureComputed(() => {
         const keys = this.dictCountsKeys();
 
-        return keys.map((key) => {
-            const match = key.match(/^(.+?)_(pre|added|merged|post_merge)$/);
+        return withHeaderSpans(
+            keys.map((key) => {
+                const match = key.match(
+                    /^(.+?)_(pre|added|merged|excluded|post_merge)$/,
+                );
 
-            if (!match) {
+                if (!match) {
+                    return {
+                        raw: key,
+                        uuid: key,
+                        top: "",
+                        bottom: key,
+                    };
+                }
+
+                const uuid = match[1];
+                const suffix = match[2];
+
+                const config = {
+                    pre: {
+                        top: "Base",
+                        bottom: "Pre Merge",
+                    },
+
+                    added: {
+                        top: "Merge",
+                        bottom: "Add",
+                    },
+
+                    merged: {
+                        top: "Merge",
+                        bottom: "Ignore",
+                    },
+
+                    excluded: {
+                        top: "Merge",
+                        bottom: "Excluded",
+                    },
+
+                    post_merge: {
+                        top: "Updated Base",
+                        bottom: "Post Merge",
+                    },
+                };
+
                 return {
                     raw: key,
-                    uuid: key,
-                    top: "",
-                    bottom: key,
+                    uuid,
+                    top: config[suffix].top,
+                    bottom: config[suffix].bottom,
                 };
-            }
-
-            const uuid = match[1];
-            const suffix = match[2];
-
-            const config = {
-                pre: {
-                    top: "Base",
-                    bottom: "Pre Merge",
-                },
-
-                added: {
-                    top: "Merge",
-                    bottom: "Add",
-                },
-
-                merged: {
-                    top: "Merge",
-                    bottom: "Ignore",
-                },
-
-                post_merge: {
-                    top: "Updated Base",
-                    bottom: "Post Merge",
-                },
-            };
-
-            return {
-                raw: key,
-                uuid,
-                top: config[suffix].top,
-                bottom: config[suffix].bottom,
-            };
-        });
+            }),
+        );
     });
 
     this.displayInformation = function () {
@@ -1299,6 +1326,8 @@ export const ViewModel = function (params) {
     };
 
     this.write = function () {
+        // Merge only what the user has seen counted: recalculate after changing exclusions.
+        if (self.exclusionsDirty() || self.isRecalculating()) return;
         self.showPreviewTableWrite(false);
         self.addAllFormData();
         //console.log("Submitting with formData:");
@@ -1485,50 +1514,52 @@ export const ViewModel = function (params) {
     this.finalDictHeaderGroups = ko.pureComputed(() => {
         const keys = this.finalDictCountsKeys();
 
-        return keys.map((key) => {
-            const match = key.match(/^(.*)_(pre|added|deleted|post)$/);
+        return withHeaderSpans(
+            keys.map((key) => {
+                const match = key.match(/^(.*)_(pre|added|deleted|post)$/);
 
-            if (!match) {
+                if (!match) {
+                    return {
+                        raw: key,
+                        uuid: key,
+                        top: "",
+                        bottom: key,
+                    };
+                }
+
+                const uuid = match[1];
+                const suffix = match[2];
+
+                const config = {
+                    pre: {
+                        top: "Base",
+                        bottom: "Pre Merge",
+                    },
+
+                    added: {
+                        top: "Merge",
+                        bottom: "Add",
+                    },
+
+                    deleted: {
+                        top: "Merge",
+                        bottom: "Ignore",
+                    },
+
+                    post: {
+                        top: "Updated Base",
+                        bottom: "Post Merge",
+                    },
+                };
+
                 return {
                     raw: key,
-                    uuid: key,
-                    top: "",
-                    bottom: key,
+                    uuid,
+                    top: config[suffix].top,
+                    bottom: config[suffix].bottom,
                 };
-            }
-
-            const uuid = match[1];
-            const suffix = match[2];
-
-            const config = {
-                pre: {
-                    top: "Base",
-                    bottom: "Pre Merge",
-                },
-
-                added: {
-                    top: "Merge",
-                    bottom: "Add",
-                },
-
-                deleted: {
-                    top: "Merge",
-                    bottom: "Ignore",
-                },
-
-                post: {
-                    top: "Updated Base",
-                    bottom: "Post Merge",
-                },
-            };
-
-            return {
-                raw: key,
-                uuid,
-                top: config[suffix].top,
-                bottom: config[suffix].bottom,
-            };
-        });
+            }),
+        );
     });
     this.finalDictCountsTable(normalizedFinalDc.rows);
 

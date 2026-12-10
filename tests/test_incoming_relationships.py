@@ -11,6 +11,9 @@ class TileRows(list):
     def iterator(self, **kwargs):
         return iter(self)
 
+    def select_related(self, *fields):
+        return self
+
     def union(self, other):
         return TileRows({tile.tileid: tile for tile in [*self, *other]}.values())
 
@@ -41,8 +44,8 @@ class IncomingRelationshipTests(unittest.TestCase):
             return TileRows([self.tile] if self.tile.tileid in kwargs.get('tileid__in', []) else [])
         self.h.ns['Tile'].objects.filter = lambda **kw: linked_tiles(**kw)
         self.data_query = Mock(side_effect=lambda **kw: TileRows([self.tile]))
-        self.h.ns['models'] = SimpleNamespace(TileModel=SimpleNamespace(
-            objects=SimpleNamespace(filter=linked_tiles, extra=self.data_query)))
+        self.h.ns['models'].TileModel = SimpleNamespace(
+            objects=SimpleNamespace(filter=linked_tiles, extra=self.data_query))
 
     def test_no_sources_skips_tile_data_discovery(self):
         self.h.merge._validate_incoming_references('base', [])
