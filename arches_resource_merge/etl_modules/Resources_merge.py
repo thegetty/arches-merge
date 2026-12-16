@@ -32,7 +32,7 @@ from django.apps import apps
 from django.core import serializers
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db import connection, transaction
-from django.db.models import Model, Prefetch
+from django.db.models import Max, Model, Prefetch
 from arches.app.models import models
 from django.utils.decorators import method_decorator
 from django.utils.translation import gettext as _
@@ -176,6 +176,16 @@ class Resourcesmerge(BaseBulkEditor):
         old_value = json.loads(self._serialize_obj(old_tile))
         # Keep the existing proxy model label for native undo compatibility.
         old_value[0]["model"] = Tile._meta.label_lower
+        if str(old_tile.resourceinstance_id) != str(tile.resourceinstance_id):
+            # Arches names a resource after its first tile, so a tile moved to the base
+            # goes after the base's own tiles and does not replace its name.
+            last = models.TileModel.objects.filter(
+                resourceinstance_id=tile.resourceinstance_id,
+                nodegroup_id=tile.nodegroup_id,
+                parenttile_id=tile.parenttile_id,
+            ).aggregate(last=Max("sortorder"))["last"]
+            if last is not None:
+                tile.sortorder = last + 1
         tile.save_edit(
             user=self.user,
             new_value=self._serialize_obj(tile),
@@ -3534,7 +3544,10 @@ class Resourcesmerge(BaseBulkEditor):
             excluded_tile_ids = []
 
         merge_resource_tiles = self._order_tiles_parent_first(
-            self._share_graph(Tile.objects.filter(resourceinstance=resource))
+            sorted(
+                self._share_graph(Tile.objects.filter(resourceinstance=resource)),
+                key=lambda tile: tile.sortorder or 0,
+            )
         )
         added_tile = []
         removed_tile = []
@@ -3591,7 +3604,10 @@ class Resourcesmerge(BaseBulkEditor):
         if excluded_tile_ids is None:
             excluded_tile_ids = []
         merge_resource_tiles = self._order_tiles_parent_first(
-            self._share_graph(Tile.objects.filter(resourceinstance=resource))
+            sorted(
+                self._share_graph(Tile.objects.filter(resourceinstance=resource)),
+                key=lambda tile: tile.sortorder or 0,
+            )
         )
         for merge_resource_tile in merge_resource_tiles:
             if str(merge_resource_tile.tileid) in excluded_tile_ids:

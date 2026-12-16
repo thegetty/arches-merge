@@ -29,6 +29,7 @@ class SnapshotReadTests(TestCase):
             _meta=Obj(label_lower='models.tile')
             objects=Obj(get=Mock(side_effect=AssertionError('Old snapshots do not need graph construction')))
         old=Row();old.tileid='tile';old.fields={'data':{'text':'Original'},'resourceinstance':'source','modified':'2026-11-01T01:02:03.123456Z'}
+        old.resourceinstance_id=Tile.resourceinstance_id='source'  # Same owner: the position is not recomputed.
         new=Tile();new.tileid='tile';new.fields={**copy.deepcopy(old.fields),'resourceinstance':'base'}
         new.save_edit=Mock(side_effect=lambda **kw:events.append('log'))
         ns['Tile']=Tile;ns['models']=Obj(TileModel=Obj(objects=Obj(get=Mock(return_value=old))))
