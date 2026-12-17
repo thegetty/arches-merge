@@ -43,6 +43,13 @@ class Query(list):
         return self
 
 
+class FakeTile(SimpleNamespace):
+    """Like the model, parenttile_id follows parenttile."""
+    @property
+    def parenttile_id(self):
+        return self.parenttile.tileid if self.parenttile else None
+
+
 # Arches 7.6 datatypes whose collects_multiple_values() returns True.
 LIST_DATATYPES = {"concept-list", "domain-value-list", "file-list", "resource-instance-list"}
 LIST_DATATYPE_FACTORY = SimpleNamespace(get_instance=lambda datatype: SimpleNamespace(
@@ -97,8 +104,8 @@ class ResourcesMergeTests(unittest.TestCase):
         self.ns["ResourceXResource"] = SimpleNamespace(objects=SimpleNamespace(filter=Mock(return_value=[self.relation])))
 
     def tile(self, id, value, **kwargs):
-        return SimpleNamespace(tileid=id, data={"type": copy.deepcopy(value)}, sortorder=0,
-                               resourceinstance="source", parenttile=None, **kwargs)
+        return FakeTile(tileid=id, data={"type": copy.deepcopy(value)}, sortorder=0,
+                        resourceinstance="source", parenttile=None, **kwargs)
 
     def test_source_reference_preview_counts_blank_and_scalar_fields(self):
         for value, expected in [(None, 0), ([], 0), ({"resourceId": "peer"}, 1),
@@ -373,7 +380,7 @@ class UriMergeTests(unittest.TestCase):
         self.ns["EditLog"] = SimpleNamespace(objects=SimpleNamespace(filter=lambda **kw: changes))
 
     def add_tile(self, id, owner, *, url=None, label="", group="exact-match", parent=None, data=None):
-        tile = SimpleNamespace(tileid=id, resourceinstance=owner, parenttile=parent,
+        tile = FakeTile(tileid=id, resourceinstance=owner, parenttile=parent,
                                nodegroup=SimpleNamespace(nodegroupid=group, cardinality="n"),
                                sortorder=0, provisionaledits=None,
                                data=copy.deepcopy(data if data is not None else {
@@ -581,8 +588,8 @@ class UriMergeTests(unittest.TestCase):
         self.assertEqual(self.snapshot(), baseline)
 
     def test_parent_order_rejects_cycles(self):
-        left = SimpleNamespace(tileid="left", parenttile=None)
-        right = SimpleNamespace(tileid="right", parenttile=left)
+        left = FakeTile(tileid="left", parenttile=None)
+        right = FakeTile(tileid="right", parenttile=left)
         left.parenttile = right
         with self.assertRaisesRegex(ValueError, "cyclic parents"):
             self.merge._order_tiles_parent_first([left, right])

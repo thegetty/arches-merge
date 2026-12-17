@@ -3162,7 +3162,7 @@ class Resourcesmerge(BaseBulkEditor):
         parents = {}
         excluded = set(map(str, excluded))
         for tile in self._order_tiles_parent_first(list(base_tiles)):
-            parent_id = str(tile.parenttile.tileid) if tile.parenttile else None
+            parent_id = str(tile.parenttile_id) if tile.parenttile_id else None
             key = (str(tile.nodegroup.nodegroupid), parent_id)
             retained = copy(tile)
             contexts.setdefault(key, []).append(retained)
@@ -3180,6 +3180,12 @@ class Resourcesmerge(BaseBulkEditor):
                     ).select_related("nodegroup")
                 )
             )
+            # Point each tile at its loaded parent, so walking ancestors runs no query per
+            # tile. A parent outside this list is still read from the database.
+            loaded = {str(tile.tileid): tile for tile in tiles}
+            for tile in tiles:
+                if str(tile.parenttile_id) in loaded:
+                    tile.parenttile = loaded[str(tile.parenttile_id)]
             singleton_ancestors = set()
             for tile in tiles:
                 if str(tile.tileid) in excluded or str(tile.nodegroup.cardinality) != "1":
@@ -3537,7 +3543,7 @@ class Resourcesmerge(BaseBulkEditor):
         children: dict[str, list[Tile]] = {}
         ordered = []
         for tile in tiles:
-            parent_id = str(tile.parenttile.tileid) if tile.parenttile else None
+            parent_id = str(tile.parenttile_id) if tile.parenttile_id else None
             if parent_id in tile_ids:
                 children.setdefault(parent_id, []).append(tile)
             else:
@@ -3598,12 +3604,12 @@ class Resourcesmerge(BaseBulkEditor):
 
         for merge_resource_tile in merge_resource_tiles:
             if (
-                merge_resource_tile.parenttile is not None
+                merge_resource_tile.parenttile_id is not None
                 and str(merge_resource_tile.tileid) in added_tile
             ):
                 if (
-                    str(merge_resource_tile.parenttile.tileid) not in added_tile
-                    and str(merge_resource_tile.parenttile.tileid) not in self._uri_tile_replacements
+                    str(merge_resource_tile.parenttile_id) not in added_tile
+                    and str(merge_resource_tile.parenttile_id) not in self._uri_tile_replacements
                     and not self._get_uri_node_ids(merge_resource_tile)
                 ):
                     added_tile.remove(str(merge_resource_tile.tileid))

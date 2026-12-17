@@ -1,4 +1,5 @@
 """Single-occurrence conflict checks follow retained parent contexts."""
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock
 from tests import test_single_cards as fixtures
@@ -99,6 +100,40 @@ class NestedPreflightTests(unittest.TestCase):
         self.h.merge._validate_single_cards([], owners)
         # A scan of every earlier candidate would read tile data about 40,000 times.
         self.assertLess(len(calls), 10 * len(owners))
+
+    def test_parents_come_from_the_loaded_tiles_and_only_missing_ones_are_read(self):
+        database, reads = {}, []
+
+        class Row(SimpleNamespace):
+            """Like the model: an unset parent is read from the database on first access."""
+            @property
+            def parenttile(self):
+                if self.parenttile_id and self.__dict__.get('parent') is None:
+                    reads.append(self.parenttile_id)
+                    self.parent = database[self.parenttile_id]
+                return self.__dict__.get('parent')
+
+            @parenttile.setter
+            def parenttile(self, parent):
+                self.parent, self.parenttile_id = parent, parent and parent.tileid
+
+        def row(id, parent_id):
+            database[id] = Row(tileid=id, parenttile_id=parent_id, data={}, provisionaledits=None,
+                               nodegroup=SimpleNamespace(nodegroupid=id, cardinality='1'))
+            return database[id]
+
+        rows = [row('grandchild', 'child'), row('child', 'root'), row('root', None)]
+        objects = self.h.ns['models'].TileModel.objects
+        objects.filter = lambda **kw: fixtures.fixtures.Query(rows)
+        self.h.merge._validate_single_cards([], ['source'])
+        self.assertEqual(reads, [])
+
+        # A parent outside the loaded tiles is still found, so excluding it is still refused.
+        row('outside', None)
+        rows[:] = [row('orphan', 'outside')]
+        with self.assertRaisesRegex(ValueError, 'excluded parent'):
+            self.h.merge._validate_single_cards([], ['source'], ['outside'])
+        self.assertEqual(reads, ['outside'])
 
     def test_source_tiles_are_read_as_plain_rows(self):
         self.add('source-name', 'source', 'names', {'name': 'Source'})
