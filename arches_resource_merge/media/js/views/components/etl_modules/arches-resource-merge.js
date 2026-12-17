@@ -393,7 +393,7 @@ export const ViewModel = function (params) {
 
         setTimeout(() => {
             // small delay so UI updates
-            const filterText = this.filterMergeableNodegroupsQuery();
+            const filterText = this.filterMergeableNodegroupsQuery().toLowerCase();
 
             if (filterText === "") {
                 this.filteredMergeableNodeGroups(this.mergeableNodeGroups());
