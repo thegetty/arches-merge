@@ -787,6 +787,14 @@ export const ViewModel = function (params) {
         return self.getExcludedSnapshot() !== self.lastExcludedSnapshot();
     });
 
+    // why Start is disabled, shown as its tooltip
+    this.startDisabledReason = ko.pureComputed(function () {
+        if (self.isRecalculating()) return "Wait for the counts to finish";
+        return self.exclusionsDirty()
+            ? "Recalculate Dict Counts before starting the merge"
+            : "";
+    });
+
     // button label
     this.recalcButtonLabel = ko.pureComputed(function () {
         if (self.isRecalculating()) return "Loading…";

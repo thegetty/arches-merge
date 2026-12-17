@@ -83,7 +83,7 @@ test('the Exclude and Recalculate controls are shipped, not commented out', () =
 });
 
 test('the merge cannot start while exclusions are not yet recounted', () => {
-    assert.match(template, /data-bind="click: write, visible: showPreviewWrite, enable: !exclusionsDirty\(\) && !isRecalculating\(\)"/);
+    assert.match(template, /data-bind="click: write, enable: !startDisabledReason\(\)"/);
     let submitted = false;
     const self = {exclusionsDirty: () => true, isRecalculating: () => false,
         showPreviewTableWrite: () => { submitted = true; }};

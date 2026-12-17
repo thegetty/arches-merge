@@ -633,13 +633,18 @@
         class="tabbed-workflow-footer, etl-module-footer"
         data-bind="visible: showPreviewTableWrite"
     >
-        <button
-            style="margin-right: 8px"
-            data-bind="click: write, visible: showPreviewWrite, enable: !exclusionsDirty() && !isRecalculating()"
-            class="btn btn-success"
-        >
-            <span data-bind="text: $root.translations.start"></span>
-        </button>
+        <!-- The tooltip sits on the wrapper: browsers show none on a disabled button. -->
+        <!-- ko if: showPreviewWrite -->
+        <span style="display: inline-block; margin-right: 8px"
+              data-bind="attr: { title: startDisabledReason }">
+            <button
+                data-bind="click: write, enable: !startDisabledReason()"
+                class="btn btn-success"
+            >
+                <span data-bind="text: $root.translations.start"></span>
+            </button>
+        </span>
+        <!-- /ko -->
 
          <button
             style="margin-right: 8px"

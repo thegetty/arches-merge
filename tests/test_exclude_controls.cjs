@@ -52,3 +52,17 @@ test('including a child of an excluded parent alerts instead of doing nothing', 
         assert.equal(alerts.length, 1);
     }
 });
+
+test('Start says why it is disabled', () => {
+    const begin = source.indexOf('    this.startDisabledReason =');
+    const finish = source.indexOf('\n    });', begin) + '\n    });'.length;
+    assert.ok(begin >= 0 && finish > begin);
+    const reason = (dirty, recalculating) => {
+        const self = {exclusionsDirty: () => dirty, isRecalculating: () => recalculating};
+        vm.runInNewContext(`(function () { ${source.slice(begin, finish)} }).call(self)`, {self, ko: {pureComputed: fn => fn}});
+        return self.startDisabledReason();
+    };
+    assert.equal(reason(false, false), '');
+    assert.equal(reason(true, false), 'Recalculate Dict Counts before starting the merge');
+    assert.ok(reason(true, true));
+});
