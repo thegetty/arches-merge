@@ -391,7 +391,11 @@
                             data-bind="
                                 click: function(){ $component.toggleExcludeNodegroup(nodegroupId); },
                                 css: $component.isNodegroupExcluded(nodegroupId) ? 'btn-danger' : 'btn-default',
-                                text: $component.isNodegroupExcluded(nodegroupId) ? 'Excluded' : 'Exclude'
+                                text: $component.isNodegroupExcluded(nodegroupId) ? 'Excluded' : 'Exclude',
+                                attr: {
+                                    'aria-pressed': String($component.isNodegroupExcluded(nodegroupId)),
+                                    'aria-label': 'Exclude all tiles of ' + (nodegroupName || nodegroupId)
+                                }
                                 ">
                             </button>
                         </div>
@@ -455,7 +459,11 @@
                                 data-bind="
                                     click: function(){ $component.toggleExcludeTile(tileId); },
                                     css: $component.isTileExcluded(tileId) ? 'btn-danger' : 'btn-default',
-                                    text: $component.isTileExcluded(tileId) ? 'Excluded' : 'Exclude'
+                                    text: $component.isTileExcluded(tileId) ? 'Excluded' : 'Exclude',
+                                    attr: {
+                                        'aria-pressed': String($component.isTileExcluded(tileId)),
+                                        'aria-label': 'Exclude tile ' + tileId + ' of ' + (nodegroupName || nodegroupId)
+                                    }
                                 ">
                             </button>
 
