@@ -21,6 +21,7 @@ from arches.app.models.models import (
 )
 from arches.app.models.resource import Resource
 from arches.app.models.tile import Tile
+from arches.app.tasks import index_resource
 from arches.app.utils.decorators import user_created_transaction_match
 from arches.app.search.search_engine_factory import SearchEngineInstance as se
 from arches.app.search.mappings import RESOURCES_INDEX, TERMS_INDEX
@@ -607,9 +608,17 @@ class Resourcesmerge(BaseBulkEditor):
         descriptors = models.FunctionXGraph.objects.filter(
             function__functiontype="primarydescriptors"
         ).select_related("function")
+        # As in Resource.index(): an index that asks for it is updated by Celery when it runs.
+        configured = getattr(settings, "ELASTICSEARCH_CUSTOM_INDEXES", [])
+        queued_indexes = [
+            index for index in configured if index.get("should_update_asynchronously")
+        ]
+        if queued_indexes and not task_management.check_if_celery_available():
+            queued_indexes = []
         custom_indexes = [
             import_class_from_string(index["module"])(index["name"])
-            for index in getattr(settings, "ELASTICSEARCH_CUSTOM_INDEXES", [])
+            for index in configured
+            if index not in queued_indexes
         ]
         serialized_graphs = {}
         current_terms = {}
@@ -663,6 +672,13 @@ class Resourcesmerge(BaseBulkEditor):
                 for es_index in custom_indexes:
                     doc, doc_id = es_index.get_documents_to_index(resource, document["tiles"])
                     es_index.index_document(document=doc, id=doc_id)
+                for index in queued_indexes:
+                    index_resource.apply_async([
+                        index["module"],
+                        index["name"],
+                        resource.pk,
+                        [tile.pk for tile in document["tiles"]],
+                    ])
                 if len(queue) >= INDEX_CHUNK_SIZE:
                     flush()
             flush()

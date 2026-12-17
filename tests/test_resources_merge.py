@@ -748,6 +748,7 @@ class IndexLifecycleTests(unittest.TestCase):
                        models=SimpleNamespace(FunctionXGraph=SimpleNamespace(objects=MagicMock())),
                        Prefetch=Mock(), settings=SimpleNamespace(ELASTICSEARCH_CUSTOM_INDEXES=[]),
                        import_class_from_string=Mock(), INDEX_CHUNK_SIZE=250,
+                       index_resource=Mock(), task_management=Mock(),
                        es_bulk=Mock(side_effect=lambda es, actions: self.bulk_requests.append(list(actions))))
         self.ns["se"].create_bulk_item.side_effect = lambda index, id, data: (index, id)
         self.atomic_depth = 0
@@ -884,6 +885,39 @@ class IndexLifecycleTests(unittest.TestCase):
             self.resources[rid].get_documents_to_index.assert_called_once_with(
                 fetchTiles=False, datatype_factory=self.merge.datatype_factory,
                 node_datatypes={"name-node": "string", "hidden-node": "string"})
+
+    def test_custom_indexes_are_queued_only_when_configured_and_celery_runs(self):
+        slow = {"module": "slow.Index", "name": "slow", "should_update_asynchronously": True}
+        inline = {"module": "inline.Index", "name": "inline"}
+        for celery_running in (True, False):
+            with self.subTest(celery_running=celery_running):
+                self.setUp()
+                self.ns["settings"].ELASTICSEARCH_CUSTOM_INDEXES = [slow, inline]
+                available = self.ns["task_management"].check_if_celery_available
+                available.return_value = celery_running
+                indexes = {}
+                def load(module):
+                    indexes[module] = Mock()
+                    indexes[module].return_value.get_documents_to_index.return_value = ({}, "id")
+                    return indexes[module]
+                self.ns["import_class_from_string"].side_effect = load
+                self.resources["base"].get_documents_to_index.side_effect = lambda **kw: (
+                    {"resourceinstanceid": "base", "tiles": [SimpleNamespace(pk="tile")]}, [])
+                self.merge._index_resources(["base"])
+                available.assert_called_once_with()
+                indexes["inline.Index"].return_value.index_document.assert_called_once_with(document={}, id="id")
+                queue = self.ns["index_resource"].apply_async
+                if celery_running:
+                    queue.assert_called_once_with(["slow.Index", "slow", "base", ["tile"]])
+                    self.assertNotIn("slow.Index", indexes)
+                else:
+                    queue.assert_not_called()
+                    indexes["slow.Index"].return_value.index_document.assert_called_once_with(document={}, id="id")
+
+    def test_celery_is_not_checked_without_asynchronous_custom_indexes(self):
+        self.merge._index_resources(["base"])
+        self.ns["task_management"].check_if_celery_available.assert_not_called()
+        self.ns["index_resource"].apply_async.assert_not_called()
 
     def test_node_missing_from_published_graph_still_indexes(self):
         # A tile value for a node the published graph lacks raised KeyError in Resource.index().
