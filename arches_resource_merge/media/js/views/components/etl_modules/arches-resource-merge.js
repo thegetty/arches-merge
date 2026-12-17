@@ -1,6 +1,7 @@
 import ko from "knockout";
 import arches from "arches";
 import baseStringEditorTemplate from "templates/views/components/etl_modules/arches-resource-merge.htm";
+import AlertViewModel from "viewmodels/alert";
 import JsonErrorAlertViewModel from "viewmodels/alert-json";
 import uuid from "uuid";
 import $ from "jquery";
@@ -863,6 +864,18 @@ export const ViewModel = function (params) {
 
         return result;
     };
+    // A tile stays excluded while any of its ancestors is: say so instead of ignoring the click.
+    self.alertParentExcluded = function () {
+        self.alert(
+            new AlertViewModel(
+                "ep-alert-blue",
+                "Parent tile is excluded",
+                "Include the parent tile first.",
+                null,
+                function () {},
+            ),
+        );
+    };
     // exclude tileId toggle
     this.toggleExcludeTile = function (tileId) {
         if (!tileId) return;
@@ -878,10 +891,7 @@ export const ViewModel = function (params) {
         const blocked = ancestors.some((a) => currentSet.has(a));
 
         if (blocked) {
-            console.log(
-                "Cannot exclude tile because ancestor is excluded:",
-                ancestors,
-            );
+            self.alertParentExcluded();
             return;
         }
 
@@ -935,10 +945,7 @@ export const ViewModel = function (params) {
             const blocked = ancestors.some((a) => currentSet.has(a));
 
             if (blocked) {
-                console.log(
-                    "Cannot exclude nodegroup because ancestor is excluded for tile:",
-                    t.tileId,
-                );
+                self.alertParentExcluded();
                 return;
             }
         }

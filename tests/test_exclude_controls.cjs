@@ -1,0 +1,54 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const vm = require('node:vm');
+
+const root = path.join(__dirname, '..', 'arches_resource_merge');
+const source = fs.readFileSync(path.join(root, 'media/js/views/components/etl_modules/arches-resource-merge.js'), 'utf8');
+
+const groups = [
+    {nodegroupId: 'statement', tiles: [{tileId: 'parent', parenttileid: null}]},
+    {nodegroupId: 'statement-name', tiles: [{tileId: 'child', parenttileid: 'parent'}]},
+];
+
+function component() {
+    const begin = source.indexOf('    self.buildTileTree = function');
+    const finish = source.indexOf('    this.applyExclusions = function', begin);
+    assert.ok(begin >= 0 && finish > begin);
+    const alerts = [];
+    let excluded = new Set();
+    const self = {
+        alert: alert => alerts.push(alert),
+        excludedTileIds: value => (value ? (excluded = value) : excluded),
+        mergeableNodeGroups: () => groups,
+        filteredMergeableNodeGroups: () => groups,
+    };
+    function AlertViewModel(type, title, text) {
+        Object.assign(this, {type, title, text});
+    }
+    const context = {self, AlertViewModel, console: {log() {}}};
+    vm.runInNewContext(`(function () { ${source.slice(begin, finish)} }).call(self)`, context);
+    return {self, alerts, excluded: () => Array.from(excluded).sort()};
+}
+
+test('including a child of an excluded parent alerts instead of doing nothing', () => {
+    const toggles = [
+        self => self.toggleExcludeTile('child'),
+        self => self.toggleExcludeNodegroup('statement-name'),
+    ];
+    for (const toggleChild of toggles) {
+        const {self, alerts, excluded} = component();
+        self.toggleExcludeTile('parent');
+        assert.deepEqual(excluded(), ['child', 'parent']);
+        assert.equal(alerts.length, 0);
+        toggleChild(self);
+        assert.deepEqual(excluded(), ['child', 'parent']);
+        assert.equal(alerts.length, 1);
+        assert.equal(alerts[0].text, 'Include the parent tile first.');
+        self.toggleExcludeTile('parent');
+        toggleChild(self);
+        assert.deepEqual(excluded(), ['child']);
+        assert.equal(alerts.length, 1);
+    }
+});
