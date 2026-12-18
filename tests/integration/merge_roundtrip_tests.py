@@ -106,6 +106,19 @@ class MergeDatabaseRoundtripTests(TestCase):
         self.assertEqual(self.event.status, "unloaded")
         indexing.assert_called_once_with(str(self.event.pk))
 
+    def test_moved_tile_goes_after_the_base_tiles_and_undo_restores_its_position(self):
+        models.TileModel.objects.filter(pk__in=[t.pk for t in self.tiles]).update(sortorder=0)
+        before = self.snapshot()
+        with transaction.atomic():
+            self.editor.update_value(str(self.base.pk), Tile.objects.get(pk=self.tiles[1].pk), 0,
+                                     [str(self.ref_node.pk)])
+        moved = models.TileModel.objects.get(pk=self.tiles[1].pk)
+        self.assertEqual((moved.resourceinstance_id, moved.sortorder), (self.base.pk, 1))
+        self.assertEqual(models.TileModel.objects.get(pk=self.tiles[0].pk).sortorder, 0)
+        with patch.object(self.editor, "_refresh_resource_indexes"):
+            self.editor.reverse_load(str(self.event.pk))
+        self.assertEqual(self.snapshot(), before)
+
     def test_conflicting_later_edit_refuses_undo_without_partial_restoration(self):
         self.merge()
         tile = models.TileModel.objects.get(pk=self.tiles[0].pk)

@@ -21,15 +21,19 @@ from arches.app.models.models import (
 )
 from arches.app.models.resource import Resource
 from arches.app.models.tile import Tile
+from arches.app.tasks import index_resource
 from arches.app.utils.decorators import user_created_transaction_match
 from arches.app.search.search_engine_factory import SearchEngineInstance as se
 from arches.app.search.mappings import RESOURCES_INDEX, TERMS_INDEX
+from arches.app.utils import import_class_from_string
+from django.conf import settings
+from elasticsearch.helpers import bulk as es_bulk
 from django.contrib.auth.models import AbstractUser, AnonymousUser
 from django.apps import apps
 from django.core import serializers
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db import connection, transaction
-from django.db.models import Model
+from django.db.models import Max, Model, Prefetch
 from arches.app.models import models
 from django.utils.decorators import method_decorator
 from django.utils.translation import gettext as _
@@ -61,6 +65,8 @@ details = {
 logger = logging.getLogger(__name__)
 
 ALLOWED_UNDO_DAYS = 7
+# Resources built per query and documents per bulk request in the post-merge reindex.
+INDEX_CHUNK_SIZE = 250
 
 if Version(arches_version) >= Version("8.0"):
     RXR_FROM_FIELD = "from_resource"
@@ -97,6 +103,15 @@ def _list_values(value: Any) -> list[Any]:
     if value is None:
         return []
     return value if isinstance(value, list) else [value]
+
+
+def _frozen(value: Any) -> Any:
+    """Hashable form of tile data that is equal exactly when the data is (1 == 1.0 == True)."""
+    if isinstance(value, dict):
+        return frozenset((key, _frozen(item)) for key, item in value.items())
+    if isinstance(value, list):
+        return tuple(_frozen(item) for item in value)
+    return value
 
 
 def _resource_references(value: Any) -> list[dict]:
@@ -162,6 +177,26 @@ class Resourcesmerge(BaseBulkEditor):
         old_value = json.loads(self._serialize_obj(old_tile))
         # Keep the existing proxy model label for native undo compatibility.
         old_value[0]["model"] = Tile._meta.label_lower
+        if str(old_tile.resourceinstance_id) != str(tile.resourceinstance_id):
+            # Arches names a resource after its first tile, so a tile moved to the base
+            # goes after the base's own tiles and does not replace its name.
+            siblings = models.TileModel.objects.filter(
+                resourceinstance_id=tile.resourceinstance_id,
+                nodegroup_id=tile.nodegroup_id,
+                parenttile_id=tile.parenttile_id,
+            )
+            last = siblings.aggregate(last=Max("sortorder"))["last"]
+            if last is None and siblings.exists():
+                # Core saves a NULL sortorder as max + 1, which sorts before the base's NULL tiles and
+                # takes the name, so number the base tiles first, in the order core reads them now.
+                for last, row in enumerate(list(siblings.order_by("sortorder"))):
+                    sibling = Tile.objects.get(pk=row.tileid)
+                    sibling.sortorder = last
+                    self._tile_save(sibling)
+            if last is not None:
+                tile.sortorder = last + 1
+        # Log after saving: core numbers a NULL sortorder on save, and undo compares against this value.
+        _ = super(Tile, tile).save()
         tile.save_edit(
             user=self.user,
             new_value=self._serialize_obj(tile),
@@ -169,7 +204,6 @@ class Resourcesmerge(BaseBulkEditor):
             edit_type="tile edit",
             transaction_id=self.loadid,
         )
-        _ = super(Tile, tile).save()
 
     def _resource_x_resource_save(self, resource_x_resource: ResourceXResource):
         old_resource_x_resource = ResourceXResource.objects.get(
@@ -548,35 +582,123 @@ class Resourcesmerge(BaseBulkEditor):
                 (loadid,),
             )
 
-    def _refresh_resource_indexes(self, loadid: str):
-        changes = list(EditLog.objects.filter(transactionid=loadid))
+    def _changed_resource_ids(self, loadid: str) -> set[str]:
+        """Ids of every resource the load's edit log touched, without loading the logged snapshots."""
         resource_ids = {
-            str(change.resourceinstanceid)
-            for change in changes
-            if change.resourceinstanceid
+            str(resource_id)
+            for resource_id in EditLog.objects.filter(transactionid=loadid)
+            .values_list("resourceinstanceid", flat=True)
+            .distinct()
+            if resource_id
         }
         # Older resource-delete logs have no resourceinstanceid column value.
-        for change in changes:
-            if change.edittype == "delete":
-                resource_ids.update(
-                    str(resource.pk)
-                    for resource in self._deserialize_models(change.oldvalue)
+        for oldvalue in EditLog.objects.filter(
+            transactionid=loadid, edittype="delete"
+        ).values_list("oldvalue", flat=True):
+            resource_ids.update(
+                str(resource.pk) for resource in self._deserialize_models(oldvalue)
+            )
+        return resource_ids
+
+    def _index_resources(self, resource_ids) -> dict[str, list[str]]:
+        """Index resources in chunks, as Arches core's bulk indexer does; return their term ids.
+
+        Node types come from the full node table, so a tile value for a node that the published
+        graph lacks still indexes. Each graph's published serialized graph is read once and
+        shared by its resources; a Resource otherwise keeps a private copy of it (about 1.6 MB
+        for the Person graph). Resources are built one chunk at a time, and no instance or
+        document is kept once it has been queued, so memory stays flat however many resources
+        the merge touched.
+        """
+        node_datatypes = {
+            str(nodeid): datatype
+            for nodeid, datatype in Node.objects.values_list("nodeid", "datatype")
+        }
+        descriptors = models.FunctionXGraph.objects.filter(
+            function__functiontype="primarydescriptors"
+        ).select_related("function")
+        # As in Resource.index(): an index that asks for it is updated by Celery when it runs.
+        configured = getattr(settings, "ELASTICSEARCH_CUSTOM_INDEXES", [])
+        queued_indexes = [
+            index for index in configured if index.get("should_update_asynchronously")
+        ]
+        if queued_indexes and not task_management.check_if_celery_available():
+            queued_indexes = []
+        custom_indexes = [
+            import_class_from_string(index["module"])(index["name"])
+            for index in configured
+            if index not in queued_indexes
+        ]
+        serialized_graphs = {}
+        current_terms = {}
+        queue = []
+
+        def flush():
+            if queue:
+                # Raises on any failed item, unlike se.bulk_index, which only logs a warning.
+                es_bulk(se.es, queue)
+                queue.clear()
+
+        ordered = sorted(resource_ids)
+        for start in range(0, len(ordered), INDEX_CHUNK_SIZE):
+            chunk = (
+                Resource.objects.filter(pk__in=ordered[start : start + INDEX_CHUNK_SIZE])
+                .select_related("graph")
+                .prefetch_related(
+                    Prefetch("tilemodel_set", to_attr="prefetched_tiles"),
+                    Prefetch(
+                        "graph__functionxgraph_set",
+                        queryset=descriptors,
+                        to_attr="descriptor_function",
+                    ),
                 )
+            )
+            for resource in chunk.iterator(chunk_size=INDEX_CHUNK_SIZE):
+                resource.tiles = resource.prefetched_tiles
+                resource.descriptor_function = resource.graph.descriptor_function
+                resource.set_node_datatypes(node_datatypes)
+                graph_id = str(resource.graph_id)
+                if graph_id not in serialized_graphs:
+                    published = resource.graph.get_published_graph()
+                    serialized_graphs[graph_id] = (
+                        published.serialized_graph if published else None
+                    )
+                resource.set_serialized_graph(serialized_graphs[graph_id])
+                resource.save_descriptors()
+                document, terms = resource.get_documents_to_index(
+                    fetchTiles=False,
+                    datatype_factory=self.datatype_factory,
+                    node_datatypes=node_datatypes,
+                )
+                queue.append(se.create_bulk_item(
+                    index=RESOURCES_INDEX, id=document["resourceinstanceid"], data=document
+                ))
+                queue.extend(
+                    se.create_bulk_item(index=TERMS_INDEX, id=term["_id"], data=term["_source"])
+                    for term in terms
+                )
+                current_terms[str(resource.pk)] = [term["_id"] for term in terms]
+                for es_index in custom_indexes:
+                    doc, doc_id = es_index.get_documents_to_index(resource, document["tiles"])
+                    es_index.index_document(document=doc, id=doc_id)
+                for index in queued_indexes:
+                    index_resource.apply_async([
+                        index["module"],
+                        index["name"],
+                        resource.pk,
+                        [tile.pk for tile in document["tiles"]],
+                    ])
+                if len(queue) >= INDEX_CHUNK_SIZE:
+                    flush()
+            flush()
+        return current_terms
+
+    def _refresh_resource_indexes(self, loadid: str):
+        resource_ids = self._changed_resource_ids(loadid)
         if not resource_ids:
             return
 
-        current_terms = {}
-        for resource in Resource.objects.filter(pk__in=resource_ids):
-            resource.load_tiles()
-            resource.save_descriptors()
-            resource.index()
-            _, terms = resource.get_documents_to_index(
-                fetchTiles=False,
-                datatype_factory=self.datatype_factory,
-                node_datatypes={str(node["nodeid"]): node["datatype"]
-                                for node in resource.get_serialized_graph()["nodes"]},
-            )
-            current_terms[str(resource.pk)] = [term["_id"] for term in terms]
+        current_terms = self._index_resources(resource_ids)
         # Make transferred terms visible under their new owner before cleanup.
         se.refresh(index=f"{RESOURCES_INDEX},{TERMS_INDEX}")
         for resource_id, term_ids in current_terms.items():
@@ -741,6 +863,22 @@ class Resourcesmerge(BaseBulkEditor):
 
     def _get_tile_data(self, tile: Tile) -> dict[str, Any]:
         return tile.data or {}
+
+    def _share_graph(self, tiles) -> list[Tile]:
+        """The tiles as a list, sharing one serialized graph per graph.
+
+        Each Tile parses its own copy of the published graph (about 1.6 MB for Person).
+        A queryset builds every Tile before yielding the first, so it is iterated and
+        each copy is swapped for the shared one as soon as its tile is built.
+        """
+        shared = self.__dict__.setdefault("_shared_graphs", {})
+        result = []
+        for tile in tiles.iterator() if hasattr(tiles, "iterator") else tiles:
+            graph = getattr(tile, "serialized_graph", None)
+            if graph:
+                tile.serialized_graph = shared.setdefault(str(graph.get("graphid")), graph)
+            result.append(tile)
+        return result
 
     @staticmethod
     def _rxr_value(rxr, field: str) -> str | None:
@@ -1789,11 +1927,7 @@ class Resourcesmerge(BaseBulkEditor):
         resource = Resource.objects.get(pk=base_resource)
         graph = Graph.objects.get(graphid=resource.graph_id)
 
-        source_references_id = (
-            str(self.get_source_references_ids(graph.graphid)[0])
-            if self.get_source_references_ids(graph.graphid)
-            else None
-        )
+        source_references_id = self._source_reference_nodeid(graph.graphid)
 
         if not base_resource:
             raise MissingRequiredInputError(
@@ -1801,7 +1935,7 @@ class Resourcesmerge(BaseBulkEditor):
             )
 
         base_resource_graph = Resource.objects.get(pk=base_resource).graph
-        base_resource_tiles = list(Tile.objects.filter(resourceinstance=base_resource))
+        base_resource_tiles = self._share_graph(Tile.objects.filter(resourceinstance=base_resource))
 
         if not base_resource_tiles:
             return {
@@ -1842,7 +1976,7 @@ class Resourcesmerge(BaseBulkEditor):
                         "info_message": f"The resources with IDs {merge_resource} and {base_resource} are from different graphs",
                     },
                 }
-            merge_resource_tiles = list(
+            merge_resource_tiles = self._share_graph(
                 Tile.objects.filter(resourceinstance=merge_resource)
             )
             if not merge_resource_tiles:
@@ -1990,18 +2124,14 @@ class Resourcesmerge(BaseBulkEditor):
         resource = Resource.objects.get(pk=base_resource)
         graph = Graph.objects.get(graphid=resource.graph_id)
 
-        source_references_id = (
-            str(self.get_source_references_ids(graph.graphid)[0])
-            if self.get_source_references_ids(graph.graphid)
-            else "0"
-        )
+        source_references_id = self._source_reference_nodeid(graph.graphid)
 
         if not base_resource:
             raise MissingRequiredInputError(
                 _("The 'resourceBase' parameter is required.")
             )
 
-        base_resource_tiles = list(Tile.objects.filter(resourceinstance=base_resource))
+        base_resource_tiles = self._share_graph(Tile.objects.filter(resourceinstance=base_resource))
 
         if not base_resource_tiles:
             return {
@@ -2072,7 +2202,7 @@ class Resourcesmerge(BaseBulkEditor):
     ):
 
         self._uri_tile_replacements = {}
-        base_resource_tiles = list(Tile.objects.filter(resourceinstance=base_resource))
+        base_resource_tiles = self._share_graph(Tile.objects.filter(resourceinstance=base_resource))
         dict_counts = {}
         if excluded_tile_ids is None:
             excluded_tile_ids = []
@@ -2110,7 +2240,7 @@ class Resourcesmerge(BaseBulkEditor):
         merged_reference_tileid = []
 
         for merge_resource in merge_resources:
-            merge_resource_tiles = list(
+            merge_resource_tiles = self._share_graph(
                 Tile.objects.filter(resourceinstance=merge_resource)
             )
 
@@ -2194,11 +2324,11 @@ class Resourcesmerge(BaseBulkEditor):
                             num, _ = self._count_source_references_tile(
                                 str(tile.tileid)
                             )
-                            dict_counts[card_name][str(merge_resource) + "_exluded"] = (
+                            dict_counts[card_name][str(merge_resource) + "_excluded"] = (
                                 num
                             )
                         else:
-                            dict_counts[card_name][str(merge_resource) + "_exluded"] = 1
+                            dict_counts[card_name][str(merge_resource) + "_excluded"] = 1
 
                 elif (
                     (card_name in dict_counts)
@@ -2230,14 +2360,14 @@ class Resourcesmerge(BaseBulkEditor):
                         dict_counts[card_name][str(merge_resource) + "_merged"] = 1
                 elif (
                     card_name in dict_counts
-                    and str(merge_resource) + "_exluded"
+                    and str(merge_resource) + "_excluded"
                     not in dict_counts[card_name].keys()
                 ) and (str(tile.tileid) in excluded_tile_ids):
                     if node_group_id == source_references_id:
                         num, _ = self._count_source_references_tile(str(tile.tileid))
-                        dict_counts[card_name][str(merge_resource) + "_exluded"] = num
+                        dict_counts[card_name][str(merge_resource) + "_excluded"] = num
                     else:
-                        dict_counts[card_name][str(merge_resource) + "_exluded"] = 1
+                        dict_counts[card_name][str(merge_resource) + "_excluded"] = 1
                 else:
                     if str(tile.tileid) in added:
                         if node_group_id == source_references_id:
@@ -2262,11 +2392,11 @@ class Resourcesmerge(BaseBulkEditor):
                                 str(tile.tileid)
                             )
                             dict_counts[card_name][
-                                str(merge_resource) + "_exluded"
+                                str(merge_resource) + "_excluded"
                             ] += num
                         else:
                             dict_counts[card_name][
-                                str(merge_resource) + "_exluded"
+                                str(merge_resource) + "_excluded"
                             ] += 1
 
         expected_keys = [f"{base_resource}_pre"]
@@ -3036,18 +3166,35 @@ class Resourcesmerge(BaseBulkEditor):
         self._kept_base_values = []
         # Simulate parent mappings and combined data before any source is written.
         contexts = {}
+        # Candidates of each context by data, so finding equal tiles is a lookup, not a scan.
+        by_data = {}
         parents = {}
         excluded = set(map(str, excluded))
         for tile in self._order_tiles_parent_first(list(base_tiles)):
-            parent_id = str(tile.parenttile.tileid) if tile.parenttile else None
+            parent_id = str(tile.parenttile_id) if tile.parenttile_id else None
             key = (str(tile.nodegroup.nodegroupid), parent_id)
             retained = copy(tile)
             contexts.setdefault(key, []).append(retained)
+            by_data.setdefault(key, {}).setdefault(
+                _frozen(self._get_tile_data(retained)), []
+            ).append(retained)
             parents[str(tile.tileid)] = retained
         for owner in sources:
+            # Plain rows: the check reads model fields only, and a Tile parses its own
+            # copy of the published graph (about 1.6 MB) that this loop would keep.
             tiles = self._order_tiles_parent_first(
-                list(Tile.objects.filter(resourceinstance=owner))
+                list(
+                    models.TileModel.objects.filter(
+                        resourceinstance=owner
+                    ).select_related("nodegroup")
+                )
             )
+            # Point each tile at its loaded parent, so walking ancestors runs no query per
+            # tile. A parent outside this list is still read from the database.
+            loaded = {str(tile.tileid): tile for tile in tiles}
+            for tile in tiles:
+                if str(tile.parenttile_id) in loaded:
+                    tile.parenttile = loaded[str(tile.parenttile_id)]
             singleton_ancestors = set()
             for tile in tiles:
                 if str(tile.tileid) in excluded or str(tile.nodegroup.cardinality) != "1":
@@ -3090,9 +3237,11 @@ class Resourcesmerge(BaseBulkEditor):
                         retained.parenttile = parent
                         candidates.append(retained)
                 else:
+                    data_key = _frozen(self._get_tile_data(tile))
+                    same_data = by_data.setdefault(key, {}).setdefault(data_key, [])
                     matches = [
                         old
-                        for old in candidates
+                        for old in same_data
                         if not old.provisionaledits
                         and not tile.provisionaledits
                         and self._get_tile_data(old) == self._get_tile_data(tile)
@@ -3142,6 +3291,7 @@ class Resourcesmerge(BaseBulkEditor):
                         retained = copy(tile)
                         retained.parenttile = parent
                         candidates.append(retained)
+                        same_data.append(retained)
                 parents[str(tile.tileid)] = retained
         # The simulation's records are discarded; preview and write record their own.
         self._kept_base_values = []
@@ -3402,7 +3552,7 @@ class Resourcesmerge(BaseBulkEditor):
         children: dict[str, list[Tile]] = {}
         ordered = []
         for tile in tiles:
-            parent_id = str(tile.parenttile.tileid) if tile.parenttile else None
+            parent_id = str(tile.parenttile_id) if tile.parenttile_id else None
             if parent_id in tile_ids:
                 children.setdefault(parent_id, []).append(tile)
             else:
@@ -3425,7 +3575,10 @@ class Resourcesmerge(BaseBulkEditor):
             excluded_tile_ids = []
 
         merge_resource_tiles = self._order_tiles_parent_first(
-            list(Tile.objects.filter(resourceinstance=resource))
+            sorted(
+                self._share_graph(Tile.objects.filter(resourceinstance=resource)),
+                key=lambda tile: tile.sortorder or 0,
+            )
         )
         added_tile = []
         removed_tile = []
@@ -3460,12 +3613,12 @@ class Resourcesmerge(BaseBulkEditor):
 
         for merge_resource_tile in merge_resource_tiles:
             if (
-                merge_resource_tile.parenttile is not None
+                merge_resource_tile.parenttile_id is not None
                 and str(merge_resource_tile.tileid) in added_tile
             ):
                 if (
-                    str(merge_resource_tile.parenttile.tileid) not in added_tile
-                    and str(merge_resource_tile.parenttile.tileid) not in self._uri_tile_replacements
+                    str(merge_resource_tile.parenttile_id) not in added_tile
+                    and str(merge_resource_tile.parenttile_id) not in self._uri_tile_replacements
                     and not self._get_uri_node_ids(merge_resource_tile)
                 ):
                     added_tile.remove(str(merge_resource_tile.tileid))
@@ -3482,7 +3635,10 @@ class Resourcesmerge(BaseBulkEditor):
         if excluded_tile_ids is None:
             excluded_tile_ids = []
         merge_resource_tiles = self._order_tiles_parent_first(
-            list(Tile.objects.filter(resourceinstance=resource))
+            sorted(
+                self._share_graph(Tile.objects.filter(resourceinstance=resource)),
+                key=lambda tile: tile.sortorder or 0,
+            )
         )
         for merge_resource_tile in merge_resource_tiles:
             if str(merge_resource_tile.tileid) in excluded_tile_ids:
@@ -3493,9 +3649,9 @@ class Resourcesmerge(BaseBulkEditor):
             if self._get_uri_node_ids(merge_resource_tile) or (
                 str(merge_resource_tile.nodegroup.cardinality) == "1"
             ):
-                for retained in Tile.objects.filter(
+                for retained in self._share_graph(Tile.objects.filter(
                     tileid=merge_resource_tile.tileid, resourceinstance=base_resource
-                ):
+                )):
                     base_tiles.append(retained)
 
     @staticmethod
@@ -3553,15 +3709,11 @@ class Resourcesmerge(BaseBulkEditor):
     def _get_tiles_info(self, merge_resources, base_resource, excluded_tile_ids):
         resource = Resource.objects.get(pk=base_resource)
         graph = Graph.objects.get(graphid=resource.graph_id)
-        source_references_id = (
-            str(self.get_source_references_ids(graph.graphid)[0])
-            if self.get_source_references_ids(graph.graphid)
-            else "0"
-        )
+        source_references_id = self._source_reference_nodeid(graph.graphid)
         node_group_ids: set[str] = set()
         tiles_per_nodegroup: dict[str, set[Tile]] = {}
         for merge_resource in merge_resources:
-            merge_resource_tiles = list(
+            merge_resource_tiles = self._share_graph(
                 Tile.objects.filter(resourceinstance=merge_resource)
             )
             for merge_tile in merge_resource_tiles:
@@ -3779,6 +3931,14 @@ class Resourcesmerge(BaseBulkEditor):
 
             return len(set(related_ids)), list(set(related_ids))
 
+    def _source_reference_nodeid(self, graphid) -> str | None:
+        """The graph's source-reference node id, or None when the graph has none.
+
+        None turns off source-reference counting; any other value is looked up as a node.
+        """
+        ids = self.get_source_references_ids(graphid)
+        return str(ids[0]) if ids else None
+
     @staticmethod
     def get_source_references_ids(graphid):
         with connection.cursor() as cursor:
@@ -3993,7 +4153,7 @@ class Resourcesmerge(BaseBulkEditor):
                     loadid,
                     f"|Merge Resources started for {base_resource} with {', '.join(merge_resources)}",
                 )
-                base_resource_tiles = list(
+                base_resource_tiles = self._share_graph(
                     Tile.objects.filter(resourceinstance=base_resource)
                 )
 
@@ -4123,7 +4283,7 @@ class Resourcesmerge(BaseBulkEditor):
                         )
                         self._resource_x_resource_save(rxr)
 
-                    result = list(Tile.objects.filter(resourceinstance=merge_resource))
+                    result = self._share_graph(Tile.objects.filter(resourceinstance=merge_resource))
 
                     for tile in result:
                         tile.data = {}
@@ -4142,7 +4302,7 @@ class Resourcesmerge(BaseBulkEditor):
                     _ = GeoJSONGeometry.objects.filter(
                         resourceinstance=merge_resource
                     ).delete()
-                    tiles = Tile.objects.filter(resourceinstance=merge_resource)
+                    tiles = self._share_graph(Tile.objects.filter(resourceinstance=merge_resource))
 
                     self.get_tiles_value()
                     for tile in tiles:

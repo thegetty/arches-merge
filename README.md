@@ -96,6 +96,25 @@ class: Resourcesmerge
 Migration `0002` changes the component to
 `views/components/etl_modules/arches-resource-merge`.
 
+## Excluding Tiles
+
+In the preview, Exclude on a tile leaves that tile and its descendants out of the
+merge; Exclude on a nodegroup does the same for all its tiles. A child cannot be
+included while its parent is excluded, and the merge refuses an excluded parent
+whose child is still included. After changing exclusions, press Recalculate Dict
+Counts: the counts and the warnings about dropped values and links are recomputed,
+and Start and the CSV export stay disabled until they are. Excluded tiles are deleted with their
+source resource, and undo restores them.
+
+## Search Index After a Merge
+
+After the database merge commits, every resource in the load's edit log is
+reindexed in chunks of 250, the way Arches core's bulk indexer works: one shared
+published graph per graph, node types from the full node table, and bulk requests
+that fail the step on any rejected document. A merge that committed but could not
+be indexed ends `unindexed`, not `failed`; reindex those resources before relying
+on search.
+
 ## Optional Index for Large Databases
 
 Before changing anything, preview and execution look for tiles that reference the
@@ -208,6 +227,12 @@ Focused checks (no database required):
 
 ```bash
 python -m unittest discover -s tests -p test_resources_merge.py -v
+```
+
+The preview and count-table checks run under Node:
+
+```bash
+node --test tests/test_dict_header_spans.cjs tests/test_preview_resource_identity.cjs
 ```
 
 These checks use an in-memory ORM boundary, including native edit-log replay.

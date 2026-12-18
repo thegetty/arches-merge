@@ -29,6 +29,7 @@ class SnapshotReadTests(TestCase):
             _meta=Obj(label_lower='models.tile')
             objects=Obj(get=Mock(side_effect=AssertionError('Old snapshots do not need graph construction')))
         old=Row();old.tileid='tile';old.fields={'data':{'text':'Original'},'resourceinstance':'source','modified':'2026-11-01T01:02:03.123456Z'}
+        old.resourceinstance_id=Tile.resourceinstance_id='source'  # Same owner: the position is not recomputed.
         new=Tile();new.tileid='tile';new.fields={**copy.deepcopy(old.fields),'resourceinstance':'base'}
         new.save_edit=Mock(side_effect=lambda **kw:events.append('log'))
         ns['Tile']=Tile;ns['models']=Obj(TileModel=Obj(objects=Obj(get=Mock(return_value=old))))
@@ -39,7 +40,8 @@ class SnapshotReadTests(TestCase):
         self.assertEqual(json.loads(logged['old_value']),[{'model':'models.tile','pk':'tile','fields':old.fields}])
         self.assertEqual(json.loads(logged['new_value'])[0]['model'],'models.tile')
         self.assertEqual(logged['transaction_id'],'load')
-        self.assertEqual(events,['log','save'])
+        # Logged after the save, so the log holds what core stored (it numbers a NULL sortorder).
+        self.assertEqual(events,['save','log'])
         Tile.objects.get.assert_not_called()
 
     def test_readonly_deserialization_uses_concrete_tiles_without_changing_inputs(self):
