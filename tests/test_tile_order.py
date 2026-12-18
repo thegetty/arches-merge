@@ -18,11 +18,16 @@ class MovedTileOrderTests(unittest.TestCase):
 
         class StoredTile:
             def save(self):
+                if self.sortorder is None and self.tileid in store:
+                    # Core numbers a NULL sortorder on save: max + 1, or 0.
+                    orders = [t["sortorder"] for t in store.values() if t["resourceinstance"] == self.resourceinstance
+                              and t["nodegroup"].nodegroupid == self.nodegroup.nodegroupid and t["sortorder"] is not None]
+                    self.sortorder = max(orders) + 1 if orders else 0
                 store[self.tileid] = dict(vars(self))
 
         class Tile(StoredTile):
             _meta = SimpleNamespace(label_lower="models.tile")
-            objects = SimpleNamespace(filter=lambda **kw: Query(test.rows(**kw)))
+            objects = SimpleNamespace(filter=lambda **kw: Query(test.rows(**kw)), get=lambda pk: test.load(pk))
 
             def __init__(self, tileid, owner, name, sortorder, kind="personal", parenttile=None, nodegroup="names"):
                 self.tileid, self.resourceinstance, self.sortorder = tileid, owner, sortorder
@@ -55,6 +60,13 @@ class MovedTileOrderTests(unittest.TestCase):
         def aggregate(self, last):
             return {"last": max((t.sortorder for t in self if t.sortorder is not None), default=None)}
 
+        def exists(self):
+            return bool(self)
+
+        def order_by(self, field):
+            # Postgres puts NULLs last and returns ties in no set order; keep the stored order here.
+            return sorted(self, key=lambda t: (getattr(t, field) is None, getattr(t, field) or 0))
+
     def load(self, pk):
         tile = self.Tile.__new__(self.Tile)
         vars(tile).update(self.store[pk])
@@ -69,7 +81,8 @@ class MovedTileOrderTests(unittest.TestCase):
         self.merge._process_merge_resource("source", "base", self.rows(resourceinstance="base"))
 
     def names(self, owner="base"):
-        rows = sorted(self.rows(resourceinstance=owner), key=lambda t: t.sortorder)
+        # Postgres puts NULL sortorders last.
+        rows = sorted(self.rows(resourceinstance=owner), key=lambda t: (t.sortorder is None, t.sortorder or 0))
         return [(t.sortorder, t.data["content"]["en"]["value"]) for t in rows]
 
     def test_different_names_go_after_the_base_names(self):
@@ -87,6 +100,13 @@ class MovedTileOrderTests(unittest.TestCase):
         self.Tile("s0", "source", "First", 0)
         self.run_merge()
         self.assertEqual(self.names(), [(0, "First"), (1, "Second")])
+
+    def test_base_names_without_sortorder_stay_first(self):
+        self.Tile("b0", "base", "AELST, WILLEM VAN", None, kind="preferred")
+        self.Tile("b1", "base", "A. van Aalst", None)
+        self.Tile("s0", "source", "W. Werelst", 0, kind="preferred")
+        self.run_merge()
+        self.assertEqual(self.names(), [(0, "AELST, WILLEM VAN"), (1, "A. van Aalst"), (2, "W. Werelst")])
 
     def test_saving_a_tile_of_the_same_record_keeps_its_position(self):
         self.Tile("b0", "base", "First", 0)

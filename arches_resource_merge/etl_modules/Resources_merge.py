@@ -180,11 +180,19 @@ class Resourcesmerge(BaseBulkEditor):
         if str(old_tile.resourceinstance_id) != str(tile.resourceinstance_id):
             # Arches names a resource after its first tile, so a tile moved to the base
             # goes after the base's own tiles and does not replace its name.
-            last = models.TileModel.objects.filter(
+            siblings = models.TileModel.objects.filter(
                 resourceinstance_id=tile.resourceinstance_id,
                 nodegroup_id=tile.nodegroup_id,
                 parenttile_id=tile.parenttile_id,
-            ).aggregate(last=Max("sortorder"))["last"]
+            )
+            last = siblings.aggregate(last=Max("sortorder"))["last"]
+            if last is None and siblings.exists():
+                # Core saves a NULL sortorder as max + 1, which sorts before the base's NULL tiles and
+                # takes the name, so number the base tiles first, in the order core reads them now.
+                for last, row in enumerate(list(siblings.order_by("sortorder"))):
+                    sibling = Tile.objects.get(pk=row.tileid)
+                    sibling.sortorder = last
+                    self._tile_save(sibling)
             if last is not None:
                 tile.sortorder = last + 1
         tile.save_edit(
