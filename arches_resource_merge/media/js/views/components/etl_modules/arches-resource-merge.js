@@ -990,24 +990,6 @@ export const ViewModel = function (params) {
         );
     };
 
-    this.applyExclusions = function (groups) {
-        const excludedSet = self.excludedTileIds();
-        if (!excludedSet || excludedSet.size === 0) return groups;
-
-        return groups
-            .map((group) => {
-                const filteredTiles = (group.tiles || []).filter(
-                    (tile) => tile.tileId && !excludedSet.has(tile.tileId),
-                );
-
-                return {
-                    ...group,
-                    tiles: filteredTiles,
-                };
-            })
-            .filter((group) => group.tiles.length > 0); // remove empty groups
-    };
-
     self.flattenGroupsToRows = function (groups) {
         const rows = [];
 
@@ -1262,9 +1244,14 @@ export const ViewModel = function (params) {
                         data.result.data,
                     );
                     this.mergeableNodeGroups(normalizedNodeGroups);
-                    this.filteredMergeableNodeGroups(
-                        self.applyExclusions(normalizedNodeGroups),
+                    // Excluded tiles stay listed as "Excluded"; ids this preview no longer lists are dropped.
+                    const listed = new Set(
+                        normalizedNodeGroups.flatMap((g) => (g.tiles || []).map((t) => t.tileId)),
                     );
+                    self.excludedTileIds(
+                        new Set([...self.excludedTileIds()].filter((id) => listed.has(id))),
+                    );
+                    this.filteredMergeableNodeGroups(normalizedNodeGroups);
                     this.currentPage(1);
                     // dict_counts table
                     const dc = data.result.dict_counts || {};

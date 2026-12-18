@@ -14,7 +14,7 @@ const groups = [
 
 function component() {
     const begin = source.indexOf('    self.buildTileTree = function');
-    const finish = source.indexOf('    this.applyExclusions = function', begin);
+    const finish = source.indexOf('    self.flattenGroupsToRows = function', begin);
     assert.ok(begin >= 0 && finish > begin);
     const alerts = [];
     let excluded = new Set();
@@ -65,4 +65,39 @@ test('Start says why it is disabled', () => {
     assert.equal(reason(false, false), '');
     assert.equal(reason(true, false), 'Recalculate Dict Counts before starting the merge');
     assert.ok(reason(true, true));
+});
+
+test('Preview again keeps excluded tiles listed and drops ids it no longer lists', () => {
+    const begin = source.indexOf('    this.displayInformation = function');
+    const finish = source.indexOf('\n    };', begin) + '\n    };'.length;
+    assert.ok(begin >= 0 && finish > begin);
+    const {self, excluded} = component();
+    const observable = value => (...args) => (args.length ? (value = args[0]) : value);
+    for (const name of ['isLoadingPreview', 'userName', 'mergeableNodeGroups', 'flagMessage', 'keptBaseValues',
+        'internalLinksDropped', 'showPreviewWrite', 'showResults', 'showPreviewTableWrite', 'previewSortField',
+        'previewSortDirection', 'currentPage', 'dictCounts', 'dictCountsKeys', 'dictCountsTable', 'message',
+        'lastExcludedSnapshot', 'filteredMergeableNodeGroups']) {
+        self[name] = observable();
+    }
+    self.addAllFormData = () => {};
+    self.getExcludedSnapshot = () => JSON.stringify(excluded());
+    // The new preview lists the excluded parent again but not 'gone', a tile of a removed resource.
+    self.submit = () => ({
+        then(callback) {
+            callback({result: {info: 'Yes', data: groups}});
+            return {always: done => done()};
+        },
+    });
+    self.excludedTileIds(new Set(['parent', 'child', 'gone']));
+    vm.runInNewContext(`(function () { ${source.slice(begin, finish)} }).call(self); self.displayInformation();`, {
+        self,
+        normalizeMergeableGroups: data => data,
+        normalizeDictCounts: () => ({keys: [], rows: []}),
+    });
+    const listed = self.filteredMergeableNodeGroups().flatMap(group => group.tiles.map(tile => tile.tileId));
+    assert.deepEqual(listed, ['parent', 'child']);
+    assert.deepEqual(excluded(), ['child', 'parent']);
+    assert.equal(self.lastExcludedSnapshot(), JSON.stringify(['child', 'parent']));
+    self.toggleExcludeTile('parent');
+    assert.deepEqual(excluded(), []);
 });
