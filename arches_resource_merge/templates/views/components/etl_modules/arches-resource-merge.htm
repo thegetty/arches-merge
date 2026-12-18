@@ -641,17 +641,18 @@
         class="tabbed-workflow-footer, etl-module-footer"
         data-bind="visible: showPreviewTableWrite"
     >
-        <!-- The tooltip sits on the wrapper: browsers show none on a disabled button. -->
+        <!-- The reason is visible text: a disabled button takes no focus, so a tooltip reaches no keyboard or screen reader user. -->
         <!-- ko if: showPreviewWrite -->
-        <span style="display: inline-block; margin-right: 8px"
-              data-bind="attr: { title: startDisabledReason }">
-            <button
-                data-bind="click: write, enable: !startDisabledReason()"
-                class="btn btn-success"
-            >
-                <span data-bind="text: $root.translations.start"></span>
-            </button>
-        </span>
+        <button
+            style="margin-right: 8px"
+            aria-describedby="merge-start-reason"
+            data-bind="click: write, enable: !startDisabledReason()"
+            class="btn btn-success"
+        >
+            <span data-bind="text: $root.translations.start"></span>
+        </button>
+        <span id="merge-start-reason" role="status" style="margin-right: 8px"
+              data-bind="text: startDisabledReason"></span>
         <!-- /ko -->
 
          <button

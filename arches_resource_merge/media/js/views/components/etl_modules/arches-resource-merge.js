@@ -787,7 +787,7 @@ export const ViewModel = function (params) {
         return self.getExcludedSnapshot() !== self.lastExcludedSnapshot();
     });
 
-    // why Start is disabled, shown as its tooltip
+    // why Start is disabled, shown as text next to it
     this.startDisabledReason = ko.pureComputed(function () {
         if (self.isRecalculating()) return "Wait for the counts to finish";
         return self.exclusionsDirty()

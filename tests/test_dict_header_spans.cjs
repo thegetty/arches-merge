@@ -84,6 +84,9 @@ test('the Exclude and Recalculate controls are shipped, not commented out', () =
 
 test('the merge cannot start while exclusions are not yet recounted', () => {
     assert.match(template, /data-bind="click: write, enable: !startDisabledReason\(\)"/);
+    // The reason is visible text the button points to, not a tooltip.
+    assert.match(template, /aria-describedby="merge-start-reason"/);
+    assert.match(template, /id="merge-start-reason" role="status"[^>]*data-bind="text: startDisabledReason"/);
     let submitted = false;
     const self = {exclusionsDirty: () => true, isRecalculating: () => false,
         showPreviewTableWrite: () => { submitted = true; }};
