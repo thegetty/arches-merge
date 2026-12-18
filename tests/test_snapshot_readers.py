@@ -40,7 +40,8 @@ class SnapshotReadTests(TestCase):
         self.assertEqual(json.loads(logged['old_value']),[{'model':'models.tile','pk':'tile','fields':old.fields}])
         self.assertEqual(json.loads(logged['new_value'])[0]['model'],'models.tile')
         self.assertEqual(logged['transaction_id'],'load')
-        self.assertEqual(events,['log','save'])
+        # Logged after the save, so the log holds what core stored (it numbers a NULL sortorder).
+        self.assertEqual(events,['save','log'])
         Tile.objects.get.assert_not_called()
 
     def test_readonly_deserialization_uses_concrete_tiles_without_changing_inputs(self):

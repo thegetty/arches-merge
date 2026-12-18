@@ -195,6 +195,8 @@ class Resourcesmerge(BaseBulkEditor):
                     self._tile_save(sibling)
             if last is not None:
                 tile.sortorder = last + 1
+        # Log after saving: core numbers a NULL sortorder on save, and undo compares against this value.
+        _ = super(Tile, tile).save()
         tile.save_edit(
             user=self.user,
             new_value=self._serialize_obj(tile),
@@ -202,7 +204,6 @@ class Resourcesmerge(BaseBulkEditor):
             edit_type="tile edit",
             transaction_id=self.loadid,
         )
-        _ = super(Tile, tile).save()
 
     def _resource_x_resource_save(self, resource_x_resource: ResourceXResource):
         old_resource_x_resource = ResourceXResource.objects.get(

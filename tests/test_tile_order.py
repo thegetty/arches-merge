@@ -108,6 +108,14 @@ class MovedTileOrderTests(unittest.TestCase):
         self.run_merge()
         self.assertEqual(self.names(), [(0, "AELST, WILLEM VAN"), (1, "A. van Aalst"), (2, "W. Werelst")])
 
+    def test_the_logged_value_is_the_saved_one(self):
+        # Core numbers a NULL sortorder on save; undo compares against the logged value.
+        self.Tile("b0", "base", "First", None)
+        logged = []
+        self.merge._serialize_obj = lambda tile: logged.append(tile.sortorder) or "[{}]"
+        self.merge._tile_save(self.load("b0"))
+        self.assertEqual(logged, [None, 0])
+
     def test_saving_a_tile_of_the_same_record_keeps_its_position(self):
         self.Tile("b0", "base", "First", 0)
         self.Tile("b1", "base", "Second", 1)
