@@ -1,9 +1,27 @@
 import ko from "knockout";
 import arches from "arches";
 import baseStringEditorTemplate from "templates/views/components/etl_modules/arches-resource-merge.htm";
+import AlertViewModel from "viewmodels/alert";
 import JsonErrorAlertViewModel from "viewmodels/alert-json";
 import uuid from "uuid";
 import $ from "jquery";
+
+// The first header row spans each run of adjacent columns that share a group
+// label; later columns of the run get span 0 and draw no cell.
+const withHeaderSpans = (groups) =>
+    groups.map((group, index) => {
+        if (index > 0 && groups[index - 1].top === group.top) {
+            return { ...group, span: 0 };
+        }
+        let span = 1;
+        while (
+            index + span < groups.length &&
+            groups[index + span].top === group.top
+        ) {
+            span += 1;
+        }
+        return { ...group, span };
+    });
 
 export const ViewModel = function (params) {
     const self = this;
@@ -277,7 +295,7 @@ export const ViewModel = function (params) {
         const keys = Array.from(keySet).sort((a, b) => {
             const parseKey = (key) => {
                 const match = key.match(
-                    /^(.*)_(pre|added|deleted|excluded|post|post_merge)$/,
+                    /^(.*)_(pre|added|merged|deleted|excluded|post|post_merge)$/,
                 );
 
                 if (!match) {
@@ -294,6 +312,7 @@ export const ViewModel = function (params) {
                 const orderMap = {
                     pre: 0,
                     added: 1,
+                    merged: 2,
                     deleted: 2,
                     excluded: 3,
                     post: 4,
@@ -374,7 +393,7 @@ export const ViewModel = function (params) {
 
         setTimeout(() => {
             // small delay so UI updates
-            const filterText = this.filterMergeableNodegroupsQuery();
+            const filterText = this.filterMergeableNodegroupsQuery().toLowerCase();
 
             if (filterText === "") {
                 this.filteredMergeableNodeGroups(this.mergeableNodeGroups());
@@ -662,7 +681,7 @@ export const ViewModel = function (params) {
 
                     excluded: {
                         top: "Merge",
-                        bottom: "Ignore",
+                        bottom: "Excluded",
                     },
 
                     merged: {
@@ -768,6 +787,14 @@ export const ViewModel = function (params) {
         return self.getExcludedSnapshot() !== self.lastExcludedSnapshot();
     });
 
+    // why Start is disabled, shown as text next to it
+    this.startDisabledReason = ko.pureComputed(function () {
+        if (self.isRecalculating()) return "Wait for the counts to finish";
+        return self.exclusionsDirty()
+            ? "Recalculate Dict Counts before starting the merge"
+            : "";
+    });
+
     // button label
     this.recalcButtonLabel = ko.pureComputed(function () {
         if (self.isRecalculating()) return "Loading…";
@@ -845,6 +872,18 @@ export const ViewModel = function (params) {
 
         return result;
     };
+    // A tile stays excluded while any of its ancestors is: say so instead of ignoring the click.
+    self.alertParentExcluded = function () {
+        self.alert(
+            new AlertViewModel(
+                "ep-alert-blue",
+                "Parent tile is excluded",
+                "Include the parent tile first.",
+                null,
+                function () {},
+            ),
+        );
+    };
     // exclude tileId toggle
     this.toggleExcludeTile = function (tileId) {
         if (!tileId) return;
@@ -860,10 +899,7 @@ export const ViewModel = function (params) {
         const blocked = ancestors.some((a) => currentSet.has(a));
 
         if (blocked) {
-            console.log(
-                "Cannot exclude tile because ancestor is excluded:",
-                ancestors,
-            );
+            self.alertParentExcluded();
             return;
         }
 
@@ -917,10 +953,7 @@ export const ViewModel = function (params) {
             const blocked = ancestors.some((a) => currentSet.has(a));
 
             if (blocked) {
-                console.log(
-                    "Cannot exclude nodegroup because ancestor is excluded for tile:",
-                    t.tileId,
-                );
+                self.alertParentExcluded();
                 return;
             }
         }
@@ -955,24 +988,6 @@ export const ViewModel = function (params) {
             "Updated excludedTileIds:",
             Array.from(self.excludedTileIds()),
         );
-    };
-
-    this.applyExclusions = function (groups) {
-        const excludedSet = self.excludedTileIds();
-        if (!excludedSet || excludedSet.size === 0) return groups;
-
-        return groups
-            .map((group) => {
-                const filteredTiles = (group.tiles || []).filter(
-                    (tile) => tile.tileId && !excludedSet.has(tile.tileId),
-                );
-
-                return {
-                    ...group,
-                    tiles: filteredTiles,
-                };
-            })
-            .filter((group) => group.tiles.length > 0); // remove empty groups
     };
 
     self.flattenGroupsToRows = function (groups) {
@@ -1152,50 +1167,59 @@ export const ViewModel = function (params) {
     this.dictHeaderGroups = ko.pureComputed(() => {
         const keys = this.dictCountsKeys();
 
-        return keys.map((key) => {
-            const match = key.match(/^(.+?)_(pre|added|merged|post_merge)$/);
+        return withHeaderSpans(
+            keys.map((key) => {
+                const match = key.match(
+                    /^(.+?)_(pre|added|merged|excluded|post_merge)$/,
+                );
 
-            if (!match) {
+                if (!match) {
+                    return {
+                        raw: key,
+                        uuid: key,
+                        top: "",
+                        bottom: key,
+                    };
+                }
+
+                const uuid = match[1];
+                const suffix = match[2];
+
+                const config = {
+                    pre: {
+                        top: "Base",
+                        bottom: "Pre Merge",
+                    },
+
+                    added: {
+                        top: "Merge",
+                        bottom: "Add",
+                    },
+
+                    merged: {
+                        top: "Merge",
+                        bottom: "Ignore",
+                    },
+
+                    excluded: {
+                        top: "Merge",
+                        bottom: "Excluded",
+                    },
+
+                    post_merge: {
+                        top: "Updated Base",
+                        bottom: "Post Merge",
+                    },
+                };
+
                 return {
                     raw: key,
-                    uuid: key,
-                    top: "",
-                    bottom: key,
+                    uuid,
+                    top: config[suffix].top,
+                    bottom: config[suffix].bottom,
                 };
-            }
-
-            const uuid = match[1];
-            const suffix = match[2];
-
-            const config = {
-                pre: {
-                    top: "Base",
-                    bottom: "Pre Merge",
-                },
-
-                added: {
-                    top: "Merge",
-                    bottom: "Add",
-                },
-
-                merged: {
-                    top: "Merge",
-                    bottom: "Ignore",
-                },
-
-                post_merge: {
-                    top: "Updated Base",
-                    bottom: "Post Merge",
-                },
-            };
-
-            return {
-                raw: key,
-                uuid,
-                top: config[suffix].top,
-                bottom: config[suffix].bottom,
-            };
-        });
+            }),
+        );
     });
 
     this.displayInformation = function () {
@@ -1220,9 +1244,14 @@ export const ViewModel = function (params) {
                         data.result.data,
                     );
                     this.mergeableNodeGroups(normalizedNodeGroups);
-                    this.filteredMergeableNodeGroups(
-                        self.applyExclusions(normalizedNodeGroups),
+                    // Excluded tiles stay listed as "Excluded"; ids this preview no longer lists are dropped.
+                    const listed = new Set(
+                        normalizedNodeGroups.flatMap((g) => (g.tiles || []).map((t) => t.tileId)),
                     );
+                    self.excludedTileIds(
+                        new Set([...self.excludedTileIds()].filter((id) => listed.has(id))),
+                    );
+                    this.filteredMergeableNodeGroups(normalizedNodeGroups);
                     this.currentPage(1);
                     // dict_counts table
                     const dc = data.result.dict_counts || {};
@@ -1299,6 +1328,8 @@ export const ViewModel = function (params) {
     };
 
     this.write = function () {
+        // Merge only what the user has seen counted: recalculate after changing exclusions.
+        if (self.exclusionsDirty() || self.isRecalculating()) return;
         self.showPreviewTableWrite(false);
         self.addAllFormData();
         //console.log("Submitting with formData:");
@@ -1485,50 +1516,52 @@ export const ViewModel = function (params) {
     this.finalDictHeaderGroups = ko.pureComputed(() => {
         const keys = this.finalDictCountsKeys();
 
-        return keys.map((key) => {
-            const match = key.match(/^(.*)_(pre|added|deleted|post)$/);
+        return withHeaderSpans(
+            keys.map((key) => {
+                const match = key.match(/^(.*)_(pre|added|deleted|post)$/);
 
-            if (!match) {
+                if (!match) {
+                    return {
+                        raw: key,
+                        uuid: key,
+                        top: "",
+                        bottom: key,
+                    };
+                }
+
+                const uuid = match[1];
+                const suffix = match[2];
+
+                const config = {
+                    pre: {
+                        top: "Base",
+                        bottom: "Pre Merge",
+                    },
+
+                    added: {
+                        top: "Merge",
+                        bottom: "Add",
+                    },
+
+                    deleted: {
+                        top: "Merge",
+                        bottom: "Ignore",
+                    },
+
+                    post: {
+                        top: "Updated Base",
+                        bottom: "Post Merge",
+                    },
+                };
+
                 return {
                     raw: key,
-                    uuid: key,
-                    top: "",
-                    bottom: key,
+                    uuid,
+                    top: config[suffix].top,
+                    bottom: config[suffix].bottom,
                 };
-            }
-
-            const uuid = match[1];
-            const suffix = match[2];
-
-            const config = {
-                pre: {
-                    top: "Base",
-                    bottom: "Pre Merge",
-                },
-
-                added: {
-                    top: "Merge",
-                    bottom: "Add",
-                },
-
-                deleted: {
-                    top: "Merge",
-                    bottom: "Ignore",
-                },
-
-                post: {
-                    top: "Updated Base",
-                    bottom: "Post Merge",
-                },
-            };
-
-            return {
-                raw: key,
-                uuid,
-                top: config[suffix].top,
-                bottom: config[suffix].bottom,
-            };
-        });
+            }),
+        );
     });
     this.finalDictCountsTable(normalizedFinalDc.rows);
 
